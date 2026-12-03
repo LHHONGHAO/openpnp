@@ -55,7 +55,7 @@ button:disabled { cursor: not-allowed; }
 .camera-title { gap: 7px; font-size: 11px; font-weight: 600; }
 .offline-label { display: flex; align-items: center; gap: 6px; font-size: 10px; color: #8995a2; }
 .camera-view { position: relative; aspect-ratio: 16 / 10; min-height: 160px; display: grid; place-items: center; overflow: hidden; background: linear-gradient(145deg, #eef2f4, #e5eaed); }
-.camera-grid { position: absolute; inset: 0; opacity: .45; background-image: linear-gradient(rgba(137,151,163,.18) 1px, transparent 1px), linear-gradient(90deg, rgba(137,151,163,.18) 1px, transparent 1px); background-size: 26px 26px; }
+.live-camera-image { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #101820; z-index: 1; }\n.camera-grid { position: absolute; inset: 0; opacity: .45; background-image: linear-gradient(rgba(137,151,163,.18) 1px, transparent 1px), linear-gradient(90deg, rgba(137,151,163,.18) 1px, transparent 1px); background-size: 26px 26px; }
 .camera-crosshair { position: absolute; width: 58px; height: 58px; border: 1px solid rgba(69,130,119,.28); border-radius: 50%; }
 .camera-crosshair:before, .camera-crosshair:after { content: ""; position: absolute; background: rgba(69,130,119,.35); }
 .camera-crosshair:before { height: 1px; width: 82px; left: -13px; top: 28px; }

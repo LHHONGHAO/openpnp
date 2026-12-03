@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { openPnpApi, type CameraInfo, type MachineStatus } from './api/openpnp'
+import { openPnpApi, type CameraInfo, type MachineStatus } from './api/openpnp'\nimport { reactive, computed as vueComputed } from 'vue'\nimport { defaultMachineStructure, deriveRequiredAxes, validateMachineStructure } from './domain/machine-structure'
 import {
   Activity, AlertOctagon, ArrowDown, ArrowLeft, ArrowRight, ArrowUp,
   Camera, Check, ChevronDown, CircleHelp, Cpu, Gauge, Layers3, Monitor,
@@ -62,7 +62,7 @@ const stages: Stage[] = [
 
 const activeStage = ref(0)
 const activeSection = ref(0)
-const selectedMachineType = ref('龙门式')
+const selectedMachineType = ref('龙门式')\nconst machineStructure = reactive({ ...defaultMachineStructure })\nconst structureIssues = vueComputed(() => validateMachineStructure(machineStructure))\nconst requiredAxes = vueComputed(() => deriveRequiredAxes(machineStructure))\nconst structureValid = vueComputed(() => structureIssues.value.length === 0)
 const selectedCamera = ref('')
 const machineStatus = ref<MachineStatus | null>(null)
 const cameras = ref<CameraInfo[]>([])
@@ -299,13 +299,40 @@ function selectSection(index: number) {
                 </div>
 
                 <div class="form-section">
-                  <div class="form-section-heading"><div><h3>机械组成</h3><p>选择并描述机器的机械部件。</p></div></div>
-                  <div class="component-grid">
-                    <div class="component-item"><Layers3 :size="18" /><span>机架与工作台</span><span class="component-state">待定义</span></div>
-                    <div class="component-item"><Move :size="18" /><span>横梁与运动机构</span><span class="component-state">待定义</span></div>
-                    <div class="component-item"><Wrench :size="18" /><span>机头与吸嘴</span><span class="component-state">待定义</span></div>
-                    <div class="component-item"><Camera :size="18" /><span>相机安装位置</span><span class="component-state">待定义</span></div>
+                  <div class="form-section-heading"><div><h3>机械组成</h3><p>机器结构是后续主板资源分配、轴生成和坐标标定的唯一基础。</p></div><span class="section-index">02</span></div>
+                  <div class="structure-form-grid">
+                    <label class="structure-field structure-field-wide">机器名称
+                      <input v-model="machineStructure.name" type="text" maxlength="80" placeholder="例如：桌面型贴片机" />
+                    </label>
+                    <label class="structure-field">工作区域宽度 <small>mm</small>
+                      <input v-model.number="machineStructure.workAreaWidthMm" type="number" min="1" step="1" />
+                    </label>
+                    <label class="structure-field">工作区域高度 <small>mm</small>
+                      <input v-model.number="machineStructure.workAreaHeightMm" type="number" min="1" step="1" />
+                    </label>
+                    <label class="structure-field">机头数量
+                      <input v-model.number="machineStructure.headCount" type="number" min="1" max="8" step="1" />
+                    </label>
+                    <label class="structure-field">每个机头吸嘴数量
+                      <input v-model.number="machineStructure.nozzlesPerHead" type="number" min="1" max="16" step="1" />
+                    </label>
+                    <label class="structure-field">顶部相机数量
+                      <input v-model.number="machineStructure.topCameraCount" type="number" min="0" max="8" step="1" />
+                    </label>
+                    <label class="structure-field">底部相机数量
+                      <input v-model.number="machineStructure.bottomCameraCount" type="number" min="0" max="8" step="1" />
+                    </label>
                   </div>
+                  <div class="structure-summary">
+                    <div><span>结构识别</span><strong>{{ machineStructure.topology === 'gantry' ? '龙门式' : '自定义结构' }}</strong></div>
+                    <div><span>机头 / 吸嘴</span><strong>{{ machineStructure.headCount }} / {{ machineStructure.headCount * machineStructure.nozzlesPerHead }}</strong></div>
+                    <div><span>相机</span><strong>{{ machineStructure.topCameraCount + machineStructure.bottomCameraCount }} 台</strong></div>
+                    <div><span>待分配运动轴</span><strong>{{ requiredAxes.join(' / ') }}</strong></div>
+                  </div>
+                  <div v-if="structureIssues.length" class="validation-list">
+                    <div v-for="issue in structureIssues" :key="issue.field" class="validation-error">{{ issue.message }}</div>
+                  </div>
+                  <div v-else class="validation-ok"><Check :size="15" />机器结构基础参数通过本地校验</div>
                 </div>
 
                 <div class="info-banner"><ShieldCheck :size="17" /><div><strong>本阶段只定义机械结构</strong><span>机器原点、实际轴位置、行程和相机偏移将在主板与运动轴配置完成后设置。</span></div></div>
@@ -324,7 +351,7 @@ function selectSection(index: number) {
             <div class="content-footer">
               <button type="button" class="secondary-action" :disabled="activeStage === 0" @click="selectStage(activeStage - 1)">上一步</button>
               <div class="footer-right">
-                <span class="save-hint">页面原型 · 尚未连接设备</span>
+                <span class="save-hint">{{ structureValid ? '机器结构草稿 · 尚未写入 OpenPnP 配置' : '请先修正机器结构参数' }}</span>
                 <button type="button" class="primary-action" :disabled="activeStage === 6" @click="selectStage(activeStage + 1)">下一阶段 <ArrowRight :size="15" /></button>
               </div>
             </div>

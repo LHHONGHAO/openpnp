@@ -42,6 +42,7 @@ const machineStatus = ref<MachineStatus | null>(null)
 const cameras = ref<CameraInfo[]>([])
 const apiConnected = ref(false)
 const apiError = ref('')
+const legacyOpenStatus = ref('')
 const frameTick = ref(Date.now())
 let refreshTimer: number | undefined
 const selectedCameraInfo = computed(() => cameras.value.find(camera => camera.id === selectedCamera.value) ?? null)
@@ -50,7 +51,13 @@ const bottomCameraInfo = computed(() => cameras.value.find(camera => camera.id =
 const cameraFrameUrl = computed(() => selectedCameraInfo.value ? openPnpApi.frameUrl(selectedCameraInfo.value.id) + '?t=' + frameTick.value : '')
 function assignTopCamera(id: string) { machineStructure.topCameraId = id || null; if (id) selectedCamera.value = id }
 function assignBottomCamera(id: string) { machineStructure.bottomCameraId = id || null; if (id) selectedCamera.value = id }
-function selectCategory(id: string) { activeCategory.value = id; activeStage.value = 0; activeSection.value = 0 }
+async function selectCategory(id: string) {
+  activeCategory.value = id; activeStage.value = 0; activeSection.value = 0; legacyOpenStatus.value = ''
+  if (id !== 'machine') {
+    try { await openPnpApi.openLegacyModule(id); legacyOpenStatus.value = '已在 OpenPnP 原版窗口中切换到对应业务页面' }
+    catch (error) { legacyOpenStatus.value = error instanceof Error ? error.message : '原版窗口连接失败' }
+  }
+}
 function selectStage(index: number) { activeStage.value = index; activeSection.value = 0 }
 async function refreshMachineData() {
   try {
@@ -151,7 +158,7 @@ onUnmounted(() => { if (refreshTimer !== undefined) window.clearInterval(refresh
           <section class="legacy-module-page">
             <div class="module-heading"><div><div class="breadcrumb">工作台 <span>/</span> {{ activeCategoryInfo.title }}</div><h1>{{ activeCategoryInfo.title }}</h1><p>{{ activeCategoryInfo.description }}</p></div><span class="legacy-badge">沿用原版业务</span></div>
             <div class="legacy-module-card"><div class="module-icon"><component :is="activeCategoryInfo.icon" :size="28" /></div><div><h2>{{ activeCategoryInfo.title }}模块暂未重构</h2><p>当前阶段保留 OpenPnP 原有页面、数据模型和业务处理逻辑。新版工作台只统一入口与整体布局，不复制或替代原有业务。</p><ul><li>原有配置数据继续作为唯一数据来源</li><li>原有业务流程和设备操作保持不变</li><li>待新版完成接口适配、数据兼容和验收后再逐步切换</li></ul></div></div>
-            <div class="migration-note"><ShieldCheck :size="18" /><span>迁移状态：保留原版。此处是新版导航与模块承载框架；原版窗口桥接尚未接入，因此不会伪称已能从此处直接打开旧窗口。</span></div>
+            <div class="migration-note"><ShieldCheck :size="18" /><span>迁移状态：保留原版。此处保留原版业务；点击模块时会请求本地 Java 桥接，在原版 OpenPnP 窗口中切换到对应 Swing 页面。</span></div>
           </section>
         </template>
       </section>

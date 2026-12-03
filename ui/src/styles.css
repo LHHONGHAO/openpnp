@@ -242,7 +242,8 @@ button:disabled { cursor: not-allowed; }
   font-weight: 400;
 }
 .structure-field-wide { grid-column: 1 / -1; }
-.structure-field input {
+.structure-field input,
+.structure-field select {
   width: 100%;
   min-height: 40px;
   padding: 0 12px;
@@ -253,7 +254,8 @@ button:disabled { cursor: not-allowed; }
   outline: none;
   font-size: 13px;
 }
-.structure-field input:focus {
+.structure-field input:focus,
+.structure-field select:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(22, 133, 111, .10);
 }

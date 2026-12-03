@@ -97,6 +97,7 @@ import org.openpnp.gui.support.RotationCellValue;
 import org.openpnp.model.Board;
 import org.openpnp.model.BoardLocation;
 import org.openpnp.model.Configuration;
+import org.openpnp.api.LocalApiServer;
 import org.openpnp.model.Configuration.TablesLinked;
 import org.openpnp.model.LengthUnit;
 import org.openpnp.scripting.ScriptFileWatcher;
@@ -348,6 +349,14 @@ public class MainFrame extends JFrame {
         machineSetupPanel = new MachineSetupPanel();
         issuesAndSolutionsPanel = new IssuesAndSolutionsPanel(configuration, this);
         visionSettingsPanel = new VisionSettingsPanel(this);
+
+        // Optional loopback-only bridge for the modern UI. The Swing UI remains the primary UI.
+        try {
+            LocalApiServer.start(configuration);
+        }
+        catch (Exception e) {
+            Logger.warn(e, "Unable to start the optional OpenPnP local UI API.");
+        }
 
         menuBar = new JMenuBar();
         setJMenuBar(menuBar);

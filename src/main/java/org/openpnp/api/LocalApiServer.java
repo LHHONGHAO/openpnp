@@ -37,7 +37,7 @@ public final class LocalApiServer {
 
     public static synchronized void start(Configuration configuration) throws IOException {
         if (server != null) return;
-        HttpServer candidate = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), DEFAULT_PORT), 0);
+        HttpServer candidate = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), DEFAULT_PORT), 0);
         candidate.createContext("/api/v1/status", exchange -> handleJson(exchange, () -> status(configuration.getMachine())));
         candidate.createContext("/api/v1/cameras", exchange -> handleJson(exchange, () -> cameras(configuration.getMachine())));
         candidate.createContext("/api/v1/cameras/", exchange -> handleFrame(exchange, configuration.getMachine()));

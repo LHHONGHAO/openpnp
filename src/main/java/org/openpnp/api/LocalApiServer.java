@@ -1,0 +1,174 @@
+/*
+ * Copyright (C) 2026 OpenPnP contributors
+ * Licensed under the GNU General Public License version 3 or later.
+ */
+package org.openpnp.api;
+
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import javax.imageio.ImageIO;
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.openpnp.model.Configuration;
+import org.openpnp.spi.Axis;
+import org.openpnp.spi.Camera;
+import org.openpnp.spi.Driver;
+import org.openpnp.spi.Head;
+import org.openpnp.spi.Machine;
+
+/** Loopback-only read-only HTTP bridge. No machine command endpoints are exposed. */
+public final class LocalApiServer {
+    public static final int DEFAULT_PORT = 4174;
+    private static final Gson GSON = new GsonBuilder().serializeNulls().create();
+    private static volatile HttpServer server;
+    private LocalApiServer() { }
+
+    public static synchronized void start(Configuration configuration) throws IOException {
+        if (server != null) return;
+        HttpServer candidate = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), DEFAULT_PORT), 0);
+        candidate.createContext("/api/v1/status", exchange -> handleJson(exchange, () -> status(configuration.getMachine())));
+        candidate.createContext("/api/v1/cameras", exchange -> handleJson(exchange, () -> cameras(configuration.getMachine())));
+        candidate.createContext("/api/v1/cameras/", exchange -> handleFrame(exchange, configuration.getMachine()));
+        candidate.setExecutor(Executors.newCachedThreadPool(runnable -> {
+            Thread thread = new Thread(runnable, "OpenPnP-LocalApi");
+            thread.setDaemon(true);
+            return thread;
+        }));
+        candidate.start();
+        server = candidate;
+        Runtime.getRuntime().addShutdownHook(new Thread(LocalApiServer::stop, "OpenPnP-LocalApi-Shutdown"));
+    }
+
+    public static synchronized void stop() {
+        if (server != null) { server.stop(1); server = null; }
+    }
+
+    private interface Supplier { Object get() throws Exception; }
+
+    private static void handleJson(HttpExchange exchange, Supplier supplier) throws IOException {
+        if (!prepare(exchange)) return;
+        if (!"GET".equals(exchange.getRequestMethod())) {
+            send(exchange, 405, "application/json; charset=utf-8", "{\"error\":\"method_not_allowed\"}");
+            return;
+        }
+        try {
+            send(exchange, 200, "application/json; charset=utf-8", GSON.toJson(supplier.get()));
+        } catch (Exception e) {
+            send(exchange, 503, "application/json; charset=utf-8", GSON.toJson(error("machine_unavailable", e.getMessage())));
+        }
+    }
+
+    private static Map<String, Object> status(Machine machine) {
+        Map<String, Object> result = new LinkedHashMap<String, Object>();
+        result.put("available", machine != null);
+        if (machine == null) return result;
+        result.put("enabled", machine.isEnabled());
+        result.put("homed", machine.isHomed());
+        result.put("busy", machine.isBusy());
+        List<Map<String, Object>> axes = new ArrayList<Map<String, Object>>();
+        for (Axis axis : machine.getAxes()) {
+            Map<String, Object> item = new LinkedHashMap<String, Object>();
+            item.put("id", axis.getId()); item.put("name", axis.getName());
+            item.put("type", axis.getType() == null ? null : axis.getType().name()); axes.add(item);
+        }
+        result.put("axes", axes);
+        List<Map<String, Object>> heads = new ArrayList<Map<String, Object>>();
+        for (Head head : machine.getHeads()) {
+            Map<String, Object> item = new LinkedHashMap<String, Object>();
+            item.put("id", head.getId()); item.put("name", head.getName());
+            item.put("nozzleCount", head.getNozzles().size()); heads.add(item);
+        }
+        result.put("heads", heads);
+        List<Map<String, Object>> drivers = new ArrayList<Map<String, Object>>();
+        for (Driver driver : machine.getDrivers()) {
+            Map<String, Object> item = new LinkedHashMap<String, Object>();
+            item.put("id", driver.getId()); item.put("name", driver.getName()); drivers.add(item);
+        }
+        result.put("drivers", drivers);
+        return result;
+    }
+
+    private static List<Map<String, Object>> cameras(Machine machine) {
+        List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
+        if (machine == null) return result;
+        for (Camera camera : machine.getAllCameras()) {
+            Map<String, Object> item = new LinkedHashMap<String, Object>();
+            item.put("id", camera.getId()); item.put("name", camera.getName());
+            item.put("looking", camera.getLooking() == null ? null : camera.getLooking().name());
+            item.put("width", camera.getWidth()); item.put("height", camera.getHeight()); result.add(item);
+        }
+        return result;
+    }
+
+    private static void handleFrame(HttpExchange exchange, Machine machine) throws IOException {
+        if (!prepare(exchange)) return;
+        if (!"GET".equals(exchange.getRequestMethod())) {
+            send(exchange, 405, "application/json; charset=utf-8", "{\"error\":\"method_not_allowed\"}"); return;
+        }
+        String prefix = "/api/v1/cameras/", suffix = "/frame.jpg";
+        String path = exchange.getRequestURI().getPath();
+        if (!path.startsWith(prefix) || !path.endsWith(suffix)) {
+            send(exchange, 404, "application/json; charset=utf-8", "{\"error\":\"not_found\"}"); return;
+        }
+        String id = URLDecoder.decode(path.substring(prefix.length(), path.length() - suffix.length()), "UTF-8");
+        Camera selected = null;
+        if (machine != null) for (Camera camera : machine.getAllCameras()) if (camera.getId().equals(id)) { selected = camera; break; }
+        if (selected == null) {
+            send(exchange, 404, "application/json; charset=utf-8", "{\"error\":\"camera_not_found\"}"); return;
+        }
+        try {
+            BufferedImage image = selected.capture();
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            if (!ImageIO.write(image, "jpg", output)) throw new IOException("JPEG encoder unavailable");
+            sendBytes(exchange, 200, "image/jpeg", output.toByteArray());
+        } catch (Exception e) {
+            send(exchange, 503, "application/json; charset=utf-8", GSON.toJson(error("camera_capture_failed", e.getMessage())));
+        }
+    }
+
+    private static Map<String, Object> error(String code, String message) {
+        Map<String, Object> value = new LinkedHashMap<String, Object>();
+        value.put("error", code); value.put("message", message); return value;
+    }
+
+    private static boolean prepare(HttpExchange exchange) throws IOException {
+        String origin = exchange.getRequestHeaders().getFirst("Origin");
+        if (origin != null && !("http://127.0.0.1:4173".equals(origin) || "http://localhost:4173".equals(origin)
+                || "http://127.0.0.1:4174".equals(origin) || "http://localhost:4174".equals(origin))) {
+            send(exchange, 403, "application/json; charset=utf-8", "{\"error\":\"origin_not_allowed\"}"); return false;
+        }
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        if (origin != null) {
+            exchange.getResponseHeaders().set("Access-Control-Allow-Origin", origin);
+            exchange.getResponseHeaders().set("Vary", "Origin");
+        }
+        exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, OPTIONS");
+        exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+        if ("OPTIONS".equals(exchange.getRequestMethod())) {
+            exchange.sendResponseHeaders(204, -1); exchange.close(); return false;
+        }
+        return true;
+    }
+
+    private static void send(HttpExchange exchange, int status, String type, String body) throws IOException {
+        sendBytes(exchange, status, type, body.getBytes(StandardCharsets.UTF_8));
+    }
+    private static void sendBytes(HttpExchange exchange, int status, String type, byte[] body) throws IOException {
+        exchange.getResponseHeaders().set("Content-Type", type);
+        exchange.sendResponseHeaders(status, body.length);
+        exchange.getResponseBody().write(body); exchange.close();
+    }
+}

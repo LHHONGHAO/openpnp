@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 import javax.imageio.ImageIO;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -28,19 +29,22 @@ import org.openpnp.spi.Driver;
 import org.openpnp.spi.Head;
 import org.openpnp.spi.Machine;
 
-/** Loopback-only read-only HTTP bridge. No machine command endpoints are exposed. */
+/** Loopback-only bridge for read-only machine data and explicit legacy UI navigation. */
 public final class LocalApiServer {
     public static final int DEFAULT_PORT = 4174;
     private static final Gson GSON = new GsonBuilder().serializeNulls().create();
     private static volatile HttpServer server;
+    private static volatile Consumer<String> legacyModuleOpener;
     private LocalApiServer() { }
 
-    public static synchronized void start(Configuration configuration) throws IOException {
+    public static synchronized void start(Configuration configuration, Consumer<String> opener) throws IOException {
+        legacyModuleOpener = opener;
         if (server != null) return;
         HttpServer candidate = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), DEFAULT_PORT), 0);
         candidate.createContext("/api/v1/status", exchange -> handleJson(exchange, () -> status(configuration.getMachine())));
         candidate.createContext("/api/v1/cameras", exchange -> handleJson(exchange, () -> cameras(configuration.getMachine())));
         candidate.createContext("/api/v1/cameras/", exchange -> handleFrame(exchange, configuration.getMachine()));
+        candidate.createContext("/api/v1/ui/open/", LocalApiServer::handleLegacyUi);
         candidate.setExecutor(Executors.newCachedThreadPool(runnable -> {
             Thread thread = new Thread(runnable, "OpenPnP-LocalApi");
             thread.setDaemon(true);
@@ -53,6 +57,39 @@ public final class LocalApiServer {
 
     public static synchronized void stop() {
         if (server != null) { server.stop(1); server = null; }
+        legacyModuleOpener = null;
+    }
+
+
+    private static void handleLegacyUi(HttpExchange exchange) throws IOException {
+        if (!prepare(exchange)) return;
+        if (!"POST".equals(exchange.getRequestMethod())) {
+            send(exchange, 405, "application/json; charset=utf-8", GSON.toJson(error("method_not_allowed", "POST required")));
+            return;
+        }
+        String prefix = "/api/v1/ui/open/";
+        String path = exchange.getRequestURI().getPath();
+        if (!path.startsWith(prefix) || path.length() <= prefix.length()) {
+            send(exchange, 404, "application/json; charset=utf-8", GSON.toJson(error("not_found", "Module id required")));
+            return;
+        }
+        String moduleId = URLDecoder.decode(path.substring(prefix.length()), "UTF-8");
+        Consumer<String> opener = legacyModuleOpener;
+        if (opener == null) {
+            send(exchange, 503, "application/json; charset=utf-8", GSON.toJson(error("legacy_ui_unavailable", "Legacy UI bridge is not ready")));
+            return;
+        }
+        try {
+            opener.accept(moduleId);
+            Map<String, Object> result = new LinkedHashMap<String, Object>();
+            result.put("opened", true);
+            result.put("module", moduleId);
+            send(exchange, 200, "application/json; charset=utf-8", GSON.toJson(result));
+        } catch (IllegalArgumentException e) {
+            send(exchange, 404, "application/json; charset=utf-8", GSON.toJson(error("unknown_module", e.getMessage())));
+        } catch (Exception e) {
+            send(exchange, 503, "application/json; charset=utf-8", GSON.toJson(error("legacy_ui_failed", e.getMessage())));
+        }
     }
 
     private interface Supplier { Object get() throws Exception; }
@@ -155,7 +192,7 @@ public final class LocalApiServer {
             exchange.getResponseHeaders().set("Access-Control-Allow-Origin", origin);
             exchange.getResponseHeaders().set("Vary", "Origin");
         }
-        exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, OPTIONS");
+        exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
         exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
         if ("OPTIONS".equals(exchange.getRequestMethod())) {
             exchange.sendResponseHeaders(204, -1); exchange.close(); return false;

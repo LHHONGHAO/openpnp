@@ -5,7 +5,7 @@ import { defaultMachineStructure, deriveRequiredAxes, validateMachineStructure }
 import {
   Activity, AlertOctagon, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Camera, Check,
   ChevronDown, CircuitBoard, Cpu, Eye, Layers3, ListChecks, Package, Settings,
-  ShieldCheck, SlidersHorizontal, Video, Wifi, Wrench, Move, Boxes, Cog, Feeder
+  ShieldCheck, SlidersHorizontal, Video, Wifi, Wrench, Move, Boxes, Cog
 } from 'lucide-vue-next'
 
 type Category = { id: string; title: string; icon: any; mode: 'new' | 'legacy'; description: string }

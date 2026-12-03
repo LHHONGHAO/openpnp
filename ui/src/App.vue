@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { openPnpApi, type CameraInfo, type MachineStatus } from './api/openpnp'
 import {
   Activity, AlertOctagon, ArrowDown, ArrowLeft, ArrowRight, ArrowUp,
   Camera, Check, ChevronDown, CircleHelp, Cpu, Gauge, Layers3, Monitor,
@@ -62,7 +63,35 @@ const stages: Stage[] = [
 const activeStage = ref(0)
 const activeSection = ref(0)
 const selectedMachineType = ref('龙门式')
-const selectedCamera = ref('顶部相机')
+const selectedCamera = ref('')
+const machineStatus = ref<MachineStatus | null>(null)
+const cameras = ref<CameraInfo[]>([])
+const apiConnected = ref(false)
+const apiError = ref('')
+const frameTick = ref(Date.now())
+let refreshTimer: number | undefined
+const selectedCameraInfo = computed(() => cameras.value.find(camera => camera.id === selectedCamera.value) ?? null)
+const cameraFrameUrl = computed(() => selectedCameraInfo.value ? openPnpApi.frameUrl(selectedCameraInfo.value.id) + '?t=' + frameTick.value : '')
+async function refreshMachineData() {
+  try {
+    const [status, cameraList] = await Promise.all([openPnpApi.status(), openPnpApi.cameras()])
+    machineStatus.value = status
+    cameras.value = cameraList
+    if (!selectedCamera.value && cameraList.length) selectedCamera.value = cameraList[0].id
+    if (selectedCamera.value && !cameraList.some(camera => camera.id === selectedCamera.value)) selectedCamera.value = cameraList[0]?.id ?? ''
+    apiConnected.value = true
+    apiError.value = ''
+    frameTick.value = Date.now()
+  } catch (error) {
+    apiConnected.value = false
+    apiError.value = error instanceof Error ? error.message : '本地服务不可用'
+  }
+}
+onMounted(() => {
+  void refreshMachineData()
+  refreshTimer = window.setInterval(() => void refreshMachineData(), 2500)
+})
+onUnmounted(() => { if (refreshTimer !== undefined) window.clearInterval(refreshTimer) })
 const isWorkPanelCollapsed = ref(false)
 
 const currentStage = computed(() => stages[activeStage.value])
@@ -89,7 +118,7 @@ function selectSection(index: number) {
         </div>
       </div>
       <div class="topbar-right">
-        <div class="connection-pill"><span class="status-dot" />控制器未连接</div>
+        <div class="connection-pill"><span class="status-dot" :class="{ muted: !apiConnected }" />{{ apiConnected ? (machineStatus?.enabled ? "控制器已启用" : "本地服务已连接") : "本地服务未连接" }}</div>
         <button class="icon-button" type="button" aria-label="帮助"><CircleHelp :size="18" /></button>
         <div class="avatar">OP</div>
       </div>
@@ -115,22 +144,23 @@ function selectSection(index: number) {
               <span class="offline-label"><span class="status-dot muted" />等待连接</span>
             </div>
             <div class="camera-view">
-              <div class="camera-grid"></div>
+              <img v-if="selectedCameraInfo && apiConnected" class="live-camera-image" :src="cameraFrameUrl" :alt="selectedCameraInfo.name" />
+              <div v-else class="camera-grid"></div>
               <div class="camera-crosshair"><span></span><i></i></div>
-              <div class="camera-placeholder">
+              <div v-if="!selectedCameraInfo || !apiConnected" class="camera-placeholder">
                 <div class="camera-placeholder-icon"><Camera :size="27" /></div>
-                <strong>相机尚未连接</strong>
-                <span>连接 OpenPnP 相机后将在此显示实时图像</span>
+                <strong>{{ apiConnected ? "未发现相机设备" : "等待本地 OpenPnP 服务" }}</strong>
+                <span>{{ apiError || "启动 OpenPnP 桌面程序后，此处将显示相机图像" }}</span>
               </div>
               <div class="camera-view-footer"><span>LIVE PREVIEW</span><span>— × —</span></div>
             </div>
             <div class="camera-select-row">
               <label for="camera-select">图像来源</label>
               <select id="camera-select" v-model="selectedCamera">
-                <option>顶部相机</option>
-                <option>底部相机</option>
+                <option value="" disabled>选择相机</option>
+                <option v-for="camera in cameras" :key="camera.id" :value="camera.id">{{ camera.name }} · {{ camera.looking || "方向未知" }}</option>
               </select>
-              <button class="small-button" type="button" disabled><Video :size="14" />预览</button>
+              <span class="small-button">{{ selectedCameraInfo ? selectedCameraInfo.width + " × " + selectedCameraInfo.height : "无相机" }}</span>
             </div>
           </div>
 
@@ -174,10 +204,12 @@ function selectSection(index: number) {
           </div>
 
           <div class="device-status-card">
-            <div class="section-heading"><div><Wifi :size="16" /><strong>设备状态</strong></div><span class="status-text">待连接</span></div>
-            <div class="device-row"><span>运动控制主板</span><span class="status-tag pending">未连接</span></div>
-            <div class="device-row"><span>运动轴</span><span class="status-tag pending">未初始化</span></div>
-            <div class="device-row"><span>相机设备</span><span class="status-tag pending">未连接</span></div>
+            <div class="section-heading"><div><Wifi :size="16" /><strong>设备状态</strong></div><span class="status-text">{{ apiConnected ? "实时读取" : "待连接" }}</span></div>
+            <div class="device-row"><span>机器状态</span><span class="status-tag" :class="{ pending: !machineStatus?.enabled }">{{ machineStatus?.enabled ? "已启用" : "未启用" }}</span></div>
+            <div class="device-row"><span>归位状态</span><span class="status-tag" :class="{ pending: !machineStatus?.homed }">{{ machineStatus?.homed ? "已归位" : "未归位" }}</span></div>
+            <div class="device-row"><span>运动任务</span><span class="status-tag" :class="{ pending: machineStatus?.busy }">{{ machineStatus?.busy ? "执行中" : "空闲" }}</span></div>
+            <div class="device-row"><span>运动轴 / 机头</span><span class="status-tag pending">{{ machineStatus?.axes?.length ?? 0 }} / {{ machineStatus?.heads?.length ?? 0 }}</span></div>
+            <div class="device-row"><span>相机设备</span><span class="status-tag pending">{{ cameras.length }} 台</span></div>
           </div>
         </template>
         <div v-else class="collapsed-panel">

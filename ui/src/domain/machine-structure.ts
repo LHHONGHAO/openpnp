@@ -5,7 +5,9 @@ export interface MachineStructure {
   topology: MachineTopology
   headCount: number
   nozzlesPerHead: number
-  topCameraId: string | null\n  bottomCameraId: string | null\n}
+  topCameraId: string | null
+  bottomCameraId: string | null
+}
 
 export interface MachineStructureIssue {
   field: keyof MachineStructure
@@ -17,7 +19,9 @@ export const defaultMachineStructure: MachineStructure = {
   topology: 'gantry',
   headCount: 1,
   nozzlesPerHead: 1,
-  topCameraId: null,\n  bottomCameraId: null\n}
+  topCameraId: null,
+  bottomCameraId: null
+}
 
 export function validateMachineStructure(
   structure: MachineStructure

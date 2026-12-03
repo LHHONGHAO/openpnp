@@ -285,12 +285,12 @@ function selectSection(index: number) {
                   </div>
                   <label class="field-label" for="machine-type">机器类型</label>
                   <div class="machine-type-options">
-                    <button type="button" class="machine-type-option" :class="{ chosen: selectedMachineType === '龙门式' }" @click="selectedMachineType = '龙门式'">
+                    <button type="button" class="machine-type-option" :class="{ chosen: selectedMachineType === '龙门式' }" @click="selectedMachineType = '龙门式'; machineStructure.topology = 'gantry'">
                       <div class="machine-illustration gantry-illustration"><span class="gantry-top"></span><span class="gantry-left"></span><span class="gantry-right"></span><span class="gantry-head"></span><span class="gantry-bed"></span></div>
                       <div><strong>龙门式</strong><small>横梁与机头按轴系移动</small></div>
                       <span v-if="selectedMachineType === '龙门式'" class="choice-check"><Check :size="13" /></span>
                     </button>
-                    <button type="button" class="machine-type-option" :class="{ chosen: selectedMachineType === '其他结构' }" @click="selectedMachineType = '其他结构'">
+                    <button type="button" class="machine-type-option" :class="{ chosen: selectedMachineType === '其他结构' }" @click="selectedMachineType = '其他结构'; machineStructure.topology = 'custom'">
                       <div class="machine-illustration custom-illustration"><Layers3 :size="30" /></div>
                       <div><strong>其他结构</strong><small>按实际机械架构定义</small></div>
                       <span v-if="selectedMachineType === '其他结构'" class="choice-check"><Check :size="13" /></span>

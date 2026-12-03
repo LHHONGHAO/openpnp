@@ -15,5 +15,10 @@ async function getJson<T>(path: string): Promise<T> {
 export const openPnpApi = {
   status: () => getJson<MachineStatus>('/status'),
   cameras: () => getJson<CameraInfo[]>('/cameras'),
-  frameUrl: (cameraId: string) => `${API_BASE}/cameras/${encodeURIComponent(cameraId)}/frame.jpg`
+  frameUrl: (cameraId: string) => `${API_BASE}/cameras/${encodeURIComponent(cameraId)}/frame.jpg`,
+  openLegacyModule: async (moduleId: string) => {
+    const response = await fetch(`${API_BASE}/ui/open/${encodeURIComponent(moduleId)}`, { method: 'POST' })
+    if (!response.ok) throw new Error(`无法打开原版模块（HTTP ${response.status}）`)
+    return response.json() as Promise<{ opened: boolean; module: string }>
+  }
 }

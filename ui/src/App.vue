@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { openPnpApi, type CameraInfo, type MachineStatus } from './api/openpnp'\nimport { reactive, computed as vueComputed } from 'vue'\nimport { defaultMachineStructure, deriveRequiredAxes, validateMachineStructure } from './domain/machine-structure'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { openPnpApi, type CameraInfo, type MachineStatus } from './api/openpnp'
+import { defaultMachineStructure, deriveRequiredAxes, validateMachineStructure } from './domain/machine-structure'
 import {
   Activity, AlertOctagon, ArrowDown, ArrowLeft, ArrowRight, ArrowUp,
   Camera, Check, ChevronDown, CircleHelp, Cpu, Gauge, Layers3, Monitor,
@@ -62,7 +63,11 @@ const stages: Stage[] = [
 
 const activeStage = ref(0)
 const activeSection = ref(0)
-const selectedMachineType = ref('龙门式')\nconst machineStructure = reactive({ ...defaultMachineStructure })\nconst structureIssues = vueComputed(() => validateMachineStructure(machineStructure))\nconst requiredAxes = vueComputed(() => deriveRequiredAxes(machineStructure))\nconst structureValid = vueComputed(() => structureIssues.value.length === 0)
+const selectedMachineType = ref('龙门式')
+const machineStructure = reactive({ ...defaultMachineStructure })
+const structureIssues = computed(() => validateMachineStructure(machineStructure))
+const requiredAxes = computed(() => deriveRequiredAxes(machineStructure))
+const structureValid = computed(() => structureIssues.value.length === 0)
 const selectedCamera = ref('')
 const machineStatus = ref<MachineStatus | null>(null)
 const cameras = ref<CameraInfo[]>([])
@@ -71,6 +76,16 @@ const apiError = ref('')
 const frameTick = ref(Date.now())
 let refreshTimer: number | undefined
 const selectedCameraInfo = computed(() => cameras.value.find(camera => camera.id === selectedCamera.value) ?? null)
+const topCameraInfo = computed(() => cameras.value.find(camera => camera.id === machineStructure.topCameraId) ?? null)
+const bottomCameraInfo = computed(() => cameras.value.find(camera => camera.id === machineStructure.bottomCameraId) ?? null)
+function assignTopCamera(cameraId: string) {
+  machineStructure.topCameraId = cameraId || null
+  if (cameraId) selectedCamera.value = cameraId
+}
+function assignBottomCamera(cameraId: string) {
+  machineStructure.bottomCameraId = cameraId || null
+  if (cameraId) selectedCamera.value = cameraId
+}
 const cameraFrameUrl = computed(() => selectedCameraInfo.value ? openPnpApi.frameUrl(selectedCameraInfo.value.id) + '?t=' + frameTick.value : '')
 async function refreshMachineData() {
   try {
@@ -299,16 +314,10 @@ function selectSection(index: number) {
                 </div>
 
                 <div class="form-section">
-                  <div class="form-section-heading"><div><h3>机械组成</h3><p>机器结构是后续主板资源分配、轴生成和坐标标定的唯一基础。</p></div><span class="section-index">02</span></div>
+                  <div class="form-section-heading"><div><h3>机械组成</h3><p>机器结构是后续主板资源分配、轴生成和坐标标定的唯一基础；此处选择的相机将直接切换左侧实时画面。</p></div><span class="section-index">02</span></div>
                   <div class="structure-form-grid">
                     <label class="structure-field structure-field-wide">机器名称
                       <input v-model="machineStructure.name" type="text" maxlength="80" placeholder="例如：桌面型贴片机" />
-                    </label>
-                    <label class="structure-field">工作区域宽度 <small>mm</small>
-                      <input v-model.number="machineStructure.workAreaWidthMm" type="number" min="1" step="1" />
-                    </label>
-                    <label class="structure-field">工作区域高度 <small>mm</small>
-                      <input v-model.number="machineStructure.workAreaHeightMm" type="number" min="1" step="1" />
                     </label>
                     <label class="structure-field">机头数量
                       <input v-model.number="machineStructure.headCount" type="number" min="1" max="8" step="1" />
@@ -316,17 +325,23 @@ function selectSection(index: number) {
                     <label class="structure-field">每个机头吸嘴数量
                       <input v-model.number="machineStructure.nozzlesPerHead" type="number" min="1" max="16" step="1" />
                     </label>
-                    <label class="structure-field">顶部相机数量
-                      <input v-model.number="machineStructure.topCameraCount" type="number" min="0" max="8" step="1" />
+                    <label class="structure-field">顶部相机
+                      <select :value="machineStructure.topCameraId ?? ''" @change="assignTopCamera(($event.target as HTMLSelectElement).value)">
+                        <option value="">未选择</option>
+                        <option v-for="camera in cameras" :key="'top-' + camera.id" :value="camera.id">{{ camera.name }} · {{ camera.looking || '方向未知' }}</option>
+                      </select>
                     </label>
-                    <label class="structure-field">底部相机数量
-                      <input v-model.number="machineStructure.bottomCameraCount" type="number" min="0" max="8" step="1" />
+                    <label class="structure-field">底部相机
+                      <select :value="machineStructure.bottomCameraId ?? ''" @change="assignBottomCamera(($event.target as HTMLSelectElement).value)">
+                        <option value="">未选择</option>
+                        <option v-for="camera in cameras" :key="'bottom-' + camera.id" :value="camera.id">{{ camera.name }} · {{ camera.looking || '方向未知' }}</option>
+                      </select>
                     </label>
                   </div>
                   <div class="structure-summary">
                     <div><span>结构识别</span><strong>{{ machineStructure.topology === 'gantry' ? '龙门式' : '自定义结构' }}</strong></div>
                     <div><span>机头 / 吸嘴</span><strong>{{ machineStructure.headCount }} / {{ machineStructure.headCount * machineStructure.nozzlesPerHead }}</strong></div>
-                    <div><span>相机</span><strong>{{ machineStructure.topCameraCount + machineStructure.bottomCameraCount }} 台</strong></div>
+                    <div><span>顶部 / 底部相机</span><strong>{{ topCameraInfo?.name ?? '未选择' }} / {{ bottomCameraInfo?.name ?? '未选择' }}</strong></div>
                     <div><span>待分配运动轴</span><strong>{{ requiredAxes.join(' / ') }}</strong></div>
                   </div>
                   <div v-if="structureIssues.length" class="validation-list">

@@ -352,7 +352,7 @@ public class MainFrame extends JFrame {
 
         // Optional loopback-only bridge for the modern UI. The Swing UI remains the primary UI.
         try {
-            LocalApiServer.start(configuration);
+            LocalApiServer.start(configuration, this::openLegacyModule);
         }
         catch (Exception e) {
             Logger.warn(e, "Unable to start the optional OpenPnP local UI API.");
@@ -1173,6 +1173,40 @@ public class MainFrame extends JFrame {
     public void showTab(String title) {
         int index = tabs.indexOfTab(title);
         tabs.setSelectedIndex(index);
+    }
+
+    /**
+     * Opens an existing OpenPnP panel from the modern local UI.
+     * The existing Swing panel and its original business logic remain authoritative.
+     */
+    private void openLegacyModule(String moduleId) {
+        final Component target;
+        switch (moduleId) {
+            case "pcb":
+                target = jobPanel;
+                break;
+            case "feeders":
+                target = feedersPanel;
+                break;
+            case "parts":
+                target = partsPanel;
+                break;
+            case "vision":
+                target = visionSettingsPanel;
+                break;
+            case "system":
+                target = machineSetupPanel;
+                break;
+            default:
+                throw new IllegalArgumentException("Unsupported legacy module: " + moduleId);
+        }
+        SwingUtilities.invokeLater(() -> {
+            tabs.setSelectedComponent(target);
+            setExtendedState(JFrame.NORMAL);
+            setVisible(true);
+            toFront();
+            requestFocus();
+        });
     }
 
     private ComponentListener mainFrameListener = new ComponentAdapter() {

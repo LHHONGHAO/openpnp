@@ -39,12 +39,13 @@ export function validateMachineStructure(
   return issues
 }
 
-/** Mechanical topology creates requirements; controller resources are assigned later. */
+/** Mechanical topology creates requirements; each nozzle gets its own rotation axis. */
 export function deriveRequiredAxes(structure: MachineStructure): string[] {
   const axes = ['X', 'Y']
   if (structure.headCount > 0) {
     axes.push('Z')
-    axes.push('C')
+    const nozzleCount = Math.max(1, structure.headCount * structure.nozzlesPerHead)
+    for (let index = 1; index <= Math.min(nozzleCount, 2); index++) axes.push(`C${index}`)
   }
   return axes
 }

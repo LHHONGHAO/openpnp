@@ -39,6 +39,7 @@ import javax.swing.table.AbstractTableModel;
 import javax.swing.table.DefaultTableCellRenderer;
 
 import org.apache.commons.codec.digest.DigestUtils;
+import org.openpnp.ClassTitleRegistry;
 import org.openpnp.Translations;
 import org.openpnp.gui.MainFrame;
 import org.openpnp.gui.components.AutoSelectTextTable;
@@ -180,15 +181,7 @@ public class Solutions extends AbstractTableModel {
         public default void findIssues(Solutions solutions) {
         }
         public default String getSubjectText() {
-            if (this instanceof Named) {
-                return (this.getClass().getSimpleName()+(((Named) this).getName() != null ? " "+((Named) this).getName() : ""));
-            }
-            else if (this instanceof Identifiable) {
-                return (this.getClass().getSimpleName()+" "+((Identifiable) this).getId());
-            }
-            else {
-                return (this.getClass().getSimpleName());
-            }
+            return org.openpnp.ClassTitleRegistry.getTitle(this);
         }
         public default Icon getSubjectIcon() {
             Icon icon = null;
@@ -787,9 +780,9 @@ public class Solutions extends AbstractTableModel {
             case 1:
                 return issue.getSeverity();
             case 2:
-                return issue.getIssue();
+                return ClassTitleRegistry.getTextMapping(issue.getIssue());
             case 3:
-                return issue.getSolution();
+                return ClassTitleRegistry.getTextMapping(issue.getSolution());
             case 4:
                 return issue.getState();
             default:
@@ -800,9 +793,11 @@ public class Solutions extends AbstractTableModel {
         Issue issue = getIssue(rowIndex); 
         switch (columnIndex) {
             case 2:
-                return issue.getIssue();
+                return ClassTitleRegistry.getTextMapping(issue.getIssue());
             case 3:
-                return issue.getSolution();
+                return ClassTitleRegistry.getTextMapping(issue.getSolution());
+            case 0:
+                return ClassTitleRegistry.getTitle(issue.getSubject());
         }
         return null;
     }
@@ -812,8 +807,7 @@ public class Solutions extends AbstractTableModel {
             if (value == null) {
                 return;
             }
-            Subject subject = (Subject) value; 
-            setText(subject.getSubjectText());
+            setText(ClassTitleRegistry.getTitle(value));
         }
     }
 

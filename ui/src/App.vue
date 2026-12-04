@@ -39,8 +39,20 @@ const machineStructure = reactive({ ...defaultMachineStructure })
 const motionConfig = reactive({
   kinematics: 'cartesian', xAngle: 1.8, xMicrosteps: 16, xPitch: 2, xTeeth: 20,
   yAngle: 1.8, yMicrosteps: 16, yPitch: 2, yTeeth: 20,
-  zAngle: 1.8, zMicrosteps: 16, zPitch: 2, zTeeth: 20
+  zAngle: 1.8, zMicrosteps: 16, zPitch: 2, zTeeth: 20,
+  c1Angle: 1.8, c1Microsteps: 16, c1Pitch: 8, c1Teeth: 20,
+  c2Angle: 1.8, c2Microsteps: 16, c2Pitch: 8, c2Teeth: 20
 })
+type NozzleMotorConfig = { angle: number; microsteps: number; ratio: number; teeth: number }
+const nozzleMotorConfigs = reactive<Record<number, NozzleMotorConfig>>({
+  1: { angle: 1.8, microsteps: 16, ratio: 8, teeth: 20 },
+  2: { angle: 1.8, microsteps: 16, ratio: 8, teeth: 20 }
+})
+const nozzleMotorIndexes = computed(() => Array.from({ length: Math.max(1, machineStructure.headCount * machineStructure.nozzlesPerHead) }, (_, index) => index + 1))
+function nozzleMotor(index: number) {
+  if (!nozzleMotorConfigs[index]) nozzleMotorConfigs[index] = { angle: 1.8, microsteps: 16, ratio: 8, teeth: 20 }
+  return nozzleMotorConfigs[index]
+}
 type BoardProfile = { name: string; mcu: string; firmware: string; drivers: string; limits: string; mos: string; baud: string; pinStyle: string; driverId: string; driverName: string; note: string }
 const boardProfiles: Record<string, BoardProfile> = {
   smoothie: { name: 'Smoothieboard v1', mcu: 'LPC1769', firmware: 'Smoothie', drivers: '5 路步进', limits: '6 路限位', mos: '4 路 MOS + 1 路扩展', baud: '115200 / 250000', pinStyle: '1.xx / 2.xx', driverId: 'DRV_SMOOTHIE', driverName: 'SmoothieDriver', note: '引脚命名与 Smoothie 模板一致。' },
@@ -133,6 +145,9 @@ function buildConfigTxt() {
     `gamma_step_pin                               ${mainboardConfig.zStepPin}`, `gamma_dir_pin                                ${mainboardConfig.zDirPin}`, `gamma_en_pin                                 ${mainboardConfig.zEnablePin}`, '',
     `delta_step_pin                               ${mainboardConfig.c1StepPin}`, `delta_dir_pin                                ${mainboardConfig.c1DirPin}`, `delta_en_pin                                 ${mainboardConfig.c1EnablePin}`, '',
     ...(requiredAxes.value.includes('C2') ? [`epsilon_step_pin                             ${mainboardConfig.c2StepPin}`, `epsilon_dir_pin                              ${mainboardConfig.c2DirPin}`, `epsilon_en_pin                               ${mainboardConfig.c2EnablePin}`, ''] : []),
+    `z_motor_steps_per_mm                        ${stepsPerMm(motionConfig.zAngle, motionConfig.zMicrosteps, motionConfig.zPitch, motionConfig.zTeeth)}`,
+    `c1_motor_steps_per_degree                   ${stepsPerMm(motionConfig.c1Angle, motionConfig.c1Microsteps, motionConfig.c1Pitch, motionConfig.c1Teeth)}`,
+    ...(requiredAxes.value.includes('C2') ? [`c2_motor_steps_per_degree                   ${stepsPerMm(motionConfig.c2Angle, motionConfig.c2Microsteps, motionConfig.c2Pitch, motionConfig.c2Teeth)}`] : []),
     '## 系统安全', 'endstops_enable                              true', 'homing_order                                 ZXY', `uart0.baud_rate                              ${mainboardConfig.baudRate}`
   ]
   return lines.join('\n')
@@ -262,6 +277,14 @@ onUnmounted(() => {
                     <div class="structure-summary"><div><small>机器结构</small><b>{{ machineStructure.topology === 'gantry' ? '龙门式' : '自定义' }}</b></div><div><small>机头数量</small><b>{{ machineStructure.headCount }}</b></div><div><small>吸嘴总数</small><b>{{ machineStructure.headCount * machineStructure.nozzlesPerHead }}</b></div><div><small>需求运动轴</small><b>{{ requiredAxes.join(' / ') }}</b></div></div>
                     <div v-if="structureIssues.length" class="validation-list"><p v-for="issue in structureIssues" :key="issue.field">{{ issue.message }}</p></div><div v-else class="validation-ok"><Check :size="15" />机器结构基础参数通过本地校验</div>
                   </section>
+                  <section v-if="false" class="form-section setting-section motor-settings-inline">
+                    <div class="form-section-heading"><div><h3>Z 轴与吸嘴电机</h3><p>配置 Z 轴升降电机和每个吸嘴的旋转电机基础参数。</p></div><span>04</span></div>
+                    <div class="motor-card"><h4>Z 轴升降电机</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.zAngle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.zMicrosteps" type="number" min="1" /></label><label>丝杆导程（mm）<input v-model.number="motionConfig.zPitch" type="number" min="0.1" step="0.1" /></label><label>传动齿数<input v-model.number="motionConfig.zTeeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.zAngle, motionConfig.zMicrosteps, motionConfig.zPitch, motionConfig.zTeeth) }} steps/mm</span></div>
+                    <div class="motor-card"><h4>吸嘴旋转电机 C1</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.c1Angle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.c1Microsteps" type="number" min="1" /></label><label>减速比<input v-model.number="motionConfig.c1Pitch" type="number" min="0.1" step="0.1" /></label><label>输出齿数<input v-model.number="motionConfig.c1Teeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.c1Angle, motionConfig.c1Microsteps, motionConfig.c1Pitch, motionConfig.c1Teeth) }} steps/degree</span></div>
+                    <div v-if="machineStructure.headCount * machineStructure.nozzlesPerHead > 1" class="motor-card"><h4>吸嘴旋转电机 C2</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.c2Angle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.c2Microsteps" type="number" min="1" /></label><label>减速比<input v-model.number="motionConfig.c2Pitch" type="number" min="0.1" step="0.1" /></label><label>输出齿数<input v-model.number="motionConfig.c2Teeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.c2Angle, motionConfig.c2Microsteps, motionConfig.c2Pitch, motionConfig.c2Teeth) }} steps/degree</span></div>
+                  </section>
+                  <section class="form-section setting-section motor-settings-inline"><div class="form-section-heading"><div><h3>X / Y / Z / C1 电机参数</h3><p>在机器结构阶段直接填写各运动轴和吸嘴旋转电机参数。</p></div><span>04</span></div><div class="axis-settings-row"><div class="motor-card"><h4>X 轴电机</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.xAngle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.xMicrosteps" type="number" min="1" /></label><label>同步带齿距<input v-model.number="motionConfig.xPitch" type="number" min="0.1" step="0.1" /></label><label>同步轮齿数<input v-model.number="motionConfig.xTeeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.xAngle, motionConfig.xMicrosteps, motionConfig.xPitch, motionConfig.xTeeth) }} steps/mm</span></div><div class="motor-card"><h4>Y 轴电机</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.yAngle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.yMicrosteps" type="number" min="1" /></label><label>同步带齿距<input v-model.number="motionConfig.yPitch" type="number" min="0.1" step="0.1" /></label><label>同步轮齿数<input v-model.number="motionConfig.yTeeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.yAngle, motionConfig.yMicrosteps, motionConfig.yPitch, motionConfig.yTeeth) }} steps/mm</span></div><div class="motor-card"><h4>Z 轴升降电机</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.zAngle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.zMicrosteps" type="number" min="1" /></label><label>丝杆导程（mm）<input v-model.number="motionConfig.zPitch" type="number" min="0.1" step="0.1" /></label><label>传动齿数<input v-model.number="motionConfig.zTeeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.zAngle, motionConfig.zMicrosteps, motionConfig.zPitch, motionConfig.zTeeth) }} steps/mm</span></div><div class="motor-card"><h4>吸嘴旋转电机 C1</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.c1Angle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.c1Microsteps" type="number" min="1" /></label><label>减速比<input v-model.number="motionConfig.c1Pitch" type="number" min="0.1" step="0.1" /></label><label>输出齿数<input v-model.number="motionConfig.c1Teeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.c1Angle, motionConfig.c1Microsteps, motionConfig.c1Pitch, motionConfig.c1Teeth) }} steps/degree</span></div></div></section>
+                  <section class="form-section setting-section nozzle-motor-settings"><div class="form-section-heading"><div><h3>吸嘴电机配置</h3><p>吸嘴电机数量与每个机头的吸嘴数量自动对应。</p></div><span>{{ nozzleMotorIndexes.length }}</span></div><div class="axis-settings-row"><div v-for="index in nozzleMotorIndexes" :key="index" class="motor-card"><h4>吸嘴旋转电机 C{{ index }}</h4><div class="field-grid"><label>步进角<select v-model.number="nozzleMotor(index).angle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="nozzleMotor(index).microsteps" type="number" min="1" /></label><label>减速比<input v-model.number="nozzleMotor(index).ratio" type="number" min="0.1" step="0.1" /></label><label>输出齿数<input v-model.number="nozzleMotor(index).teeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(nozzleMotor(index).angle, nozzleMotor(index).microsteps, nozzleMotor(index).ratio, nozzleMotor(index).teeth) }} steps/degree</span></div></div></section>
                   <section :ref="element => setSectionRef(2, element as Element | null)" class="form-section setting-section">
                     <div class="form-section-heading"><div><h3>相机分配</h3><p>选择实际相机设备；选择后同步切换左侧实时画面。</p></div><span>03</span></div>
                     <div class="camera-assignment"><label>顶部相机<select :value="machineStructure.topCameraId ?? ''" @change="assignTopCamera(($event.target as HTMLSelectElement).value)"><option value="">未选择</option><option v-for="camera in cameras" :key="'top'+camera.id" :value="camera.id">{{ camera.name }} · {{ camera.looking || '方向未知' }}</option></select></label><span>{{ topCameraInfo ? '已连接' : '未分配' }}</span></div>
@@ -305,4 +328,38 @@ onUnmounted(() => {
       </section>
     </main>
   </div>
+<section v-if="activeStage === 0" class="retrofit-motor-settings">
+  <h3>Z 轴与吸嘴电机基础参数</h3>
+  <div class="axis-settings-row">
+    <div class="motor-card"><h4>X 轴电机</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.xAngle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.xMicrosteps" type="number" min="1" /></label><label>同步带齿距<input v-model.number="motionConfig.xPitch" type="number" min="0.1" step="0.1" /></label><label>同步轮齿数<input v-model.number="motionConfig.xTeeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.xAngle, motionConfig.xMicrosteps, motionConfig.xPitch, motionConfig.xTeeth) }} steps/mm</span></div>
+    <div class="motor-card"><h4>Y 轴电机</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.yAngle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.yMicrosteps" type="number" min="1" /></label><label>同步带齿距<input v-model.number="motionConfig.yPitch" type="number" min="0.1" step="0.1" /></label><label>同步轮齿数<input v-model.number="motionConfig.yTeeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.yAngle, motionConfig.yMicrosteps, motionConfig.yPitch, motionConfig.yTeeth) }} steps/mm</span></div>
+  </div>
+  <div class="field-grid">
+    <label>Z 轴步进角<select v-model.number="motionConfig.zAngle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label>
+    <label>Z 轴驱动细分<input v-model.number="motionConfig.zMicrosteps" type="number" min="1" /></label>
+    <label>Z 轴导程（mm）<input v-model.number="motionConfig.zPitch" type="number" min="0.1" step="0.1" /></label>
+    <label>Z 轴传动齿数<input v-model.number="motionConfig.zTeeth" type="number" min="1" /></label>
+    <label>C1 步进角<select v-model.number="motionConfig.c1Angle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label>
+    <label>C1 驱动细分<input v-model.number="motionConfig.c1Microsteps" type="number" min="1" /></label>
+    <label>C1 减速比<input v-model.number="motionConfig.c1Pitch" type="number" min="0.1" step="0.1" /></label>
+    <label>C1 输出齿数<input v-model.number="motionConfig.c1Teeth" type="number" min="1" /></label>
+  </div>
+  <div class="steps-summary"><span>Z {{ stepsPerMm(motionConfig.zAngle, motionConfig.zMicrosteps, motionConfig.zPitch, motionConfig.zTeeth) }} steps/mm</span><span>C1 {{ stepsPerMm(motionConfig.c1Angle, motionConfig.c1Microsteps, motionConfig.c1Pitch, motionConfig.c1Teeth) }} steps/degree</span></div>
+</section>
 </template>
+<style>
+.motion-config { display: none; }
+.axis-settings-row { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; visibility: visible !important; }
+.axis-settings-row .motor-card { display: block !important; visibility: visible !important; }
+.axis-settings-row .motor-card { margin-top: 0; }
+.motor-settings-inline .axis-settings-row > .motor-card:nth-child(4) { display: none !important; }
+.retrofit-motor-settings .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.retrofit-motor-settings { display: none; }
+.retrofit-motor-settings h3 { margin: 0 0 14px; color: #34475b; font-size: 14px; }
+.axis-settings-row .motor-card, .retrofit-motor-settings > .motor-card { padding: 13px; border: 1px solid #dbe5ef; border-radius: 8px; background: #f8fafc; }
+.motor-card h4 { margin: 0 0 10px; color: #34475b; font-size: 11px; }
+.motor-card .field-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 9px; }
+.motor-card .field-grid label:first-child { grid-column: auto; }
+.motor-card select, .motor-card input { width: 100%; height: 39px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; padding: 0 11px; background: #fff; color: #344457; font-size: 11px; }
+.motor-result { display: inline-block; padding: 6px 8px; border-radius: 5px; background: #edf7f1; color: #13834f; font-size: 9px; }
+</style>

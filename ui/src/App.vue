@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { openPnpApi, type CameraInfo, type MachineStatus } from './api/openpnp'
 import { defaultMachineStructure, deriveRequiredAxes, validateMachineStructure } from './domain/machine-structure'
 import {
   Activity, AlertOctagon, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Camera, Check,
   ChevronDown, CircuitBoard, Cpu, Eye, Layers3, ListChecks, Package, Settings,
-  ShieldCheck, SlidersHorizontal, Video, Wifi, Wrench, Move, Boxes, Cog
+  ShieldCheck, SlidersHorizontal, Video, Wifi, Wrench, Move, Boxes, Cog, GripVertical
 } from 'lucide-vue-next'
 
 type Category = { id: string; title: string; icon: any; mode: 'new' | 'legacy'; description: string }
@@ -49,6 +49,34 @@ const selectedCameraInfo = computed(() => cameras.value.find(camera => camera.id
 const topCameraInfo = computed(() => cameras.value.find(camera => camera.id === machineStructure.topCameraId) ?? null)
 const bottomCameraInfo = computed(() => cameras.value.find(camera => camera.id === machineStructure.bottomCameraId) ?? null)
 const cameraFrameUrl = computed(() => selectedCameraInfo.value ? openPnpApi.frameUrl(selectedCameraInfo.value.id) + '?t=' + frameTick.value : '')
+const workspaceRef = ref<HTMLElement | null>(null)
+const operationWidth = ref(Number(localStorage.getItem('openpnp.operationPanelWidth')) || 390)
+const isResizing = ref(false)
+const workspaceStyle = computed(() => ({ '--operation-width': `${operationWidth.value}px` }))
+function clampOperationWidth(width: number) {
+  const workspace = workspaceRef.value
+  if (!workspace || window.innerWidth <= 850) return
+  const available = workspace.clientWidth - 24 - 8
+  const maxWidth = Math.min(520, Math.max(300, available - 420))
+  operationWidth.value = Math.round(Math.min(Math.max(width, 280), maxWidth))
+}
+function startResize(event: PointerEvent) {
+  if (window.innerWidth <= 850) return
+  isResizing.value = true
+  ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
+  window.addEventListener('pointermove', resizeOperationPanel)
+  window.addEventListener('pointerup', stopResize, { once: true })
+}
+function resizeOperationPanel(event: PointerEvent) {
+  const workspace = workspaceRef.value
+  if (!workspace || !isResizing.value) return
+  clampOperationWidth(event.clientX - workspace.getBoundingClientRect().left - 12)
+}
+function stopResize() {
+  isResizing.value = false
+  window.removeEventListener('pointermove', resizeOperationPanel)
+}
+function handleWindowResize() { clampOperationWidth(operationWidth.value) }
 function assignTopCamera(id: string) { machineStructure.topCameraId = id || null; if (id) selectedCamera.value = id }
 function assignBottomCamera(id: string) { machineStructure.bottomCameraId = id || null; if (id) selectedCamera.value = id }
 async function selectCategory(id: string) {
@@ -68,8 +96,18 @@ async function refreshMachineData() {
     apiConnected.value = true; apiError.value = ''; frameTick.value = Date.now()
   } catch (error) { apiConnected.value = false; apiError.value = error instanceof Error ? error.message : '本地服务不可用' }
 }
-onMounted(() => { void refreshMachineData(); refreshTimer = window.setInterval(() => void refreshMachineData(), 2500) })
-onUnmounted(() => { if (refreshTimer !== undefined) window.clearInterval(refreshTimer) })
+watch(operationWidth, width => localStorage.setItem('openpnp.operationPanelWidth', String(width)))
+onMounted(() => {
+  clampOperationWidth(operationWidth.value)
+  void refreshMachineData()
+  refreshTimer = window.setInterval(() => void refreshMachineData(), 2500)
+  window.addEventListener('resize', handleWindowResize)
+})
+onUnmounted(() => {
+  if (refreshTimer !== undefined) window.clearInterval(refreshTimer)
+  window.removeEventListener('resize', handleWindowResize)
+  window.removeEventListener('pointermove', resizeOperationPanel)
+})
 </script>
 
 <template>
@@ -78,7 +116,7 @@ onUnmounted(() => { if (refreshTimer !== undefined) window.clearInterval(refresh
       <div class="brand"><div class="brand-mark"><Settings :size="20" /></div><div class="brand-name">OpenPnP</div><span class="brand-divider"></span><div class="brand-caption">贴片机工作台</div></div>
       <div class="topbar-right"><span class="connection-pill"><i class="status-dot" :class="{ online: apiConnected }"></i>{{ apiConnected ? '设备服务已连接' : '等待设备连接' }}</span><span class="mode-pill">生产工作台 <ChevronDown :size="14" /></span></div>
     </header>
-    <main class="workspace">
+    <main ref="workspaceRef" class="workspace" :class="{ resizing: isResizing }" :style="workspaceStyle">
       <section class="operation-panel panel">
         <div class="panel-title"><div><span class="title-icon"><Activity :size="18" /></span><h2>操作面板</h2></div><span class="ready-state" :class="{ offline: !apiConnected }">{{ apiConnected ? '设备已连接' : '待连接' }}</span></div>
         <div class="camera-card">
@@ -109,6 +147,10 @@ onUnmounted(() => { if (refreshTimer !== undefined) window.clearInterval(refresh
           <div class="device-row"><span>运动轴 / 机头</span><b>{{ machineStatus?.axes?.length ?? 0 }} / {{ machineStatus?.heads?.length ?? 0 }}</b></div>
         </div>
       </section>
+
+      <div class="panel-resizer" role="separator" aria-label="调整操作面板宽度" title="拖动调整操作面板宽度" @pointerdown="startResize">
+        <GripVertical :size="14" />
+      </div>
 
       <section class="configuration-panel panel">
         <nav class="category-bar" aria-label="功能模块">

@@ -22,3 +22,69 @@
 .board-config{margin-top:14px;padding:13px;border:1px solid #dbe5ef;border-radius:8px;background:#f8fafc}.board-config-head{display:flex;justify-content:space-between;gap:10px;align-items:center;color:#718092;font-size:9px}.board-config-head b{font-size:12px;color:#34475b}.board-badge{margin-left:8px;padding:4px 7px;border-radius:5px;background:#eaf8f0;color:#13834f;font-size:8px}.board-specs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-top:11px}.board-specs>div{padding:8px;border:1px solid #e6edf3;border-radius:6px;background:#fff}.board-specs small,.board-specs b{display:block}.board-specs small{font-size:8px;color:#8b98a6}.board-specs b{margin-top:4px;font-size:10px;color:#3e5268}.board-note{margin:10px 0 0;color:#718399;font-size:9px;line-height:1.5}.pin-table{border:1px solid var(--line);border-radius:8px;overflow:hidden}.pin-table-head,.pin-table-row{display:grid;grid-template-columns:52px repeat(3,minmax(0,1fr));gap:8px;align-items:center;padding:9px 11px}.pin-table-head{background:#f7f9fb;color:#8491a0;font-size:9px}.pin-table-row{border-top:1px solid #edf0f4}.pin-table-row b{font-size:10px;color:#3f5368}.pin-table-row input{width:100%;height:31px;border:1px solid var(--line);border-radius:5px;padding:0 7px;color:#43586e;font-size:10px}.export-panel{display:flex;align-items:center;gap:14px;padding:15px;border:1px solid #cfe0f7;border-radius:8px;background:#f5f9ff}.export-panel>div{flex:1}.export-panel b{font-size:11px;color:#2f5f9a}.export-panel p{margin:5px 0 0;color:#7187a0;font-size:9px;line-height:1.5}.export-status{color:#13834f;font-size:9px;white-space:nowrap}
 .motion-config{margin-top:15px;padding-top:14px;border-top:1px solid #edf0f4}.subsection-label{margin-bottom:10px;color:#536a82;font-size:10px;font-weight:700}.motion-config .field-grid{margin-bottom:10px}.motion-config select,.motion-config input{height:35px;border:1px solid var(--line);border-radius:6px;padding:0 9px;background:#fff;color:#344457;font-size:10px}.steps-summary{display:flex;flex-wrap:wrap;gap:7px}.steps-summary span{padding:6px 8px;border-radius:5px;background:#edf7f1;color:#13834f;font-size:9px}
 @media(max-width:600px){.board-specs{grid-template-columns:repeat(2,minmax(0,1fr))}.pin-table-head,.pin-table-row{grid-template-columns:34px repeat(3,minmax(0,1fr));padding:8px 6px;gap:5px}.export-panel{align-items:flex-start;flex-direction:column}.export-panel .primary-action{width:100%}.export-status{white-space:normal}}
+/* 未重构模块：原版 Swing 页面镜像托管 */
+.legacy-host-card{margin-top:14px;border:1px solid var(--line);border-radius:11px;background:#fff;overflow:hidden;box-shadow:0 2px 8px rgba(27,45,70,.04)}
+.legacy-host-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 14px;border-bottom:1px solid var(--line)}
+.legacy-host-toolbar>div{display:flex;align-items:center;gap:10px;min-width:0}
+.legacy-host-toolbar strong{font-size:12px;white-space:nowrap}
+.legacy-host-toolbar span{font-size:10px;color:var(--muted)}
+.legacy-host-view{position:relative;min-height:420px;max-height:calc(100vh - 300px);overflow:auto;padding:10px;background:linear-gradient(145deg,#eef3f8,#e6edf5);display:grid;place-items:center}
+.legacy-host-view img{max-width:100%;height:auto;background:#fff;border-radius:4px;box-shadow:0 2px 10px rgba(20,36,58,.12)}
+.legacy-host-placeholder{display:flex;flex-direction:column;align-items:center;gap:8px;color:#7e8c9a;text-align:center;padding:40px 16px}
+.legacy-host-placeholder strong{font-size:12px}
+.legacy-host-placeholder small{font-size:10px}
+.legacy-host-note{display:flex;align-items:flex-start;gap:8px;padding:10px 14px;border-top:1px solid var(--line);background:#f8fafc;color:#5d6b7a;font-size:10px;line-height:1.5}
+/* 主板配置：单行选项 + 链接按钮 + 链接反馈日志 */
+.board-connect-row{display:grid;grid-template-columns:1.4fr 1fr 1fr 1fr auto;gap:10px;align-items:end}
+.board-connect-row label{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:10px;color:#657487}
+.board-connect-row select{width:100%;height:39px;border:1px solid var(--line);border-radius:6px;padding:0 11px;background:#fff;color:#344457;font-size:11px}
+.board-connect-action{height:39px;white-space:nowrap}
+.board-connect-log{margin-top:12px;border:1px solid var(--line);border-radius:8px;background:#f8fafc;overflow:hidden}
+.board-connect-log-head{display:flex;align-items:center;justify-content:space-between;padding:8px 11px;border-bottom:1px solid var(--line);background:#fff;font-size:10px;color:#526274}
+.log-clear{border:0;background:none;color:#1768e8;font-size:9px;padding:0}
+.board-connect-log-body{max-height:150px;overflow:auto;padding:8px 11px;display:flex;flex-direction:column;gap:4px}
+.board-connect-log-body p{display:flex;gap:8px;margin:0;font-size:10px;line-height:1.5;color:#526274}
+.board-connect-log-body time{color:#8b98a6;white-space:nowrap;font-variant-numeric:tabular-nums}
+.board-connect-log-body p.success{color:#13834f}
+.board-connect-log-body p.error{color:#c0392b}
+.log-empty{color:#8b98a6}
+@media(max-width:1100px){.board-connect-row{grid-template-columns:repeat(2,minmax(0,1fr))}.board-connect-action{grid-column:1/-1;justify-self:start}}
+/* 限位与归位、电磁阀与辅助设备 */
+.limit-grid,.device-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.limit-grid label,.device-grid label{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:10px;color:#657487}
+.limit-grid select,.device-grid select{width:100%;height:39px;border:1px solid var(--line);border-radius:6px;padding:0 11px;background:#fff;color:#344457;font-size:11px}
+@media(max-width:900px){.limit-grid,.device-grid{grid-template-columns:1fr}}
+/* 机头数量 / 机头结构 / 每个机头吸嘴数量 单行排列 */
+.head-config-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
+.head-config-row label{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:10px;color:#657487}
+.head-config-row input,.head-config-row select{width:100%;height:39px;border:1px solid var(--line);border-radius:6px;padding:0 11px;background:#fff;color:#344457;font-size:11px}
+@media(max-width:900px){.head-config-row{grid-template-columns:1fr}}
+.head-structure-hint{margin:8px 0 0;font-size:10px;line-height:1.5;color:#7e8c9a}
+/* 翘板式吸嘴对示意图 */
+.head-structure-diagram{margin-top:10px;border:1px solid var(--line);border-radius:8px;background:transparent;padding:10px 12px}
+.head-structure-diagram-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;font-size:10px;color:#657487}
+.head-structure-diagram-head strong{font-size:11px;color:#344457}
+.head-structure-diagram svg{display:block;width:100%;height:auto;max-height:300px}
+.head-structure-diagram .rocker-blue{fill:#0a6cff}
+.head-structure-diagram .rocker-red{fill:#c40000}
+.head-structure-diagram .rocker-hub-inner{fill:#fff}
+.head-structure-diagram .rocker-dim{fill:none;stroke:#3b3b3b;stroke-width:1}
+.head-structure-diagram .rocker-arc{fill:none;stroke:#3b3b3b;stroke-width:1.2}
+.head-structure-diagram .rocker-label{fill:#26312c;font-size:11px;font-weight:500}
+.head-structure-diagram.diagram-above-motors{margin:10px 0 14px}
+.pin-hint{margin:8px 0 0;font-size:10px;color:#7e8c9a;line-height:1.5}
+/* 限位与归位：机架高低位示意图 */
+.limit-diagram{margin:0 0 16px;border:1px solid var(--line);border-radius:8px;background:#f8fafc;padding:10px 12px}
+.limit-diagram-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;color:#657487;font-size:10px}
+.limit-diagram-head strong{color:#344457;font-size:11px}
+.limit-diagram svg{display:block;width:100%;height:auto;max-height:300px}
+.limit-diagram .diagram-bed{fill:#eef3f8;stroke:#a9b8c8;stroke-width:1.2}
+.limit-diagram .diagram-frame{fill:none;stroke:#a9b8c8;stroke-width:1.4}
+.limit-diagram .diagram-beam{fill:none;stroke:#3c4d61;stroke-width:2}
+.limit-diagram .diagram-carriage{fill:#dbe7f5;stroke:#3c4d61;stroke-width:1.2}
+.limit-diagram .diagram-nozzle{fill:#3c4d61}
+.limit-diagram .diagram-arrow{fill:none;stroke:#93a4b6;stroke-width:1.4}
+.limit-diagram .diagram-axis{fill:#344457;font-size:11px;font-weight:700}
+.limit-diagram .diagram-label{font-size:10px;font-weight:600}
+.limit-diagram .diagram-low{fill:#2b7fff}
+.limit-diagram .diagram-high{fill:#e08a00}

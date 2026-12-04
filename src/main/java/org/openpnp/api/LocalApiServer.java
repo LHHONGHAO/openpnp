@@ -35,15 +35,24 @@ public final class LocalApiServer {
     private static final Gson GSON = new GsonBuilder().serializeNulls().create();
     private static volatile HttpServer server;
     private static volatile Consumer<String> legacyModuleOpener;
+    private static volatile LegacyModuleRenderer legacyModuleRenderer;
     private LocalApiServer() { }
 
-    public static synchronized void start(Configuration configuration, Consumer<String> opener) throws IOException {
+    /** Renders an original Swing module panel for the read-only workbench mirror. */
+    public interface LegacyModuleRenderer {
+        BufferedImage render(String moduleId) throws Exception;
+    }
+
+    public static synchronized void start(Configuration configuration, Consumer<String> opener,
+            LegacyModuleRenderer renderer) throws IOException {
         legacyModuleOpener = opener;
+        legacyModuleRenderer = renderer;
         if (server != null) return;
         HttpServer candidate = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), DEFAULT_PORT), 0);
         candidate.createContext("/api/v1/status", exchange -> handleJson(exchange, () -> status(configuration.getMachine())));
         candidate.createContext("/api/v1/cameras", exchange -> handleJson(exchange, () -> cameras(configuration.getMachine())));
         candidate.createContext("/api/v1/cameras/", exchange -> handleFrame(exchange, configuration.getMachine()));
+        candidate.createContext("/api/v1/legacy/", LocalApiServer::handleLegacyMirror);
         candidate.createContext("/api/v1/ui/open/", LocalApiServer::handleLegacyUi);
         candidate.setExecutor(Executors.newCachedThreadPool(runnable -> {
             Thread thread = new Thread(runnable, "OpenPnP-LocalApi");
@@ -58,6 +67,42 @@ public final class LocalApiServer {
     public static synchronized void stop() {
         if (server != null) { server.stop(1); server = null; }
         legacyModuleOpener = null;
+        legacyModuleRenderer = null;
+    }
+
+    /** Serves a read-only PNG snapshot of an original Swing module panel. */
+    private static void handleLegacyMirror(HttpExchange exchange) throws IOException {
+        if (!prepare(exchange)) return;
+        if (!"GET".equals(exchange.getRequestMethod())) {
+            send(exchange, 405, "application/json; charset=utf-8", GSON.toJson(error("method_not_allowed", "GET required")));
+            return;
+        }
+        String prefix = "/api/v1/legacy/", suffix = "/frame.png";
+        String path = exchange.getRequestURI().getPath();
+        if (!path.startsWith(prefix) || !path.endsWith(suffix) || path.length() <= prefix.length() + suffix.length()) {
+            send(exchange, 404, "application/json; charset=utf-8", GSON.toJson(error("not_found", "Module id required")));
+            return;
+        }
+        String moduleId = URLDecoder.decode(path.substring(prefix.length(), path.length() - suffix.length()), "UTF-8");
+        LegacyModuleRenderer renderer = legacyModuleRenderer;
+        if (renderer == null) {
+            send(exchange, 503, "application/json; charset=utf-8", GSON.toJson(error("legacy_ui_unavailable", "Legacy UI mirror is not ready")));
+            return;
+        }
+        try {
+            BufferedImage image = renderer.render(moduleId);
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            if (image == null || !ImageIO.write(image, "png", output)) {
+                throw new IOException("PNG encoder unavailable");
+            }
+            sendBytes(exchange, 200, "image/png", output.toByteArray());
+        }
+        catch (IllegalArgumentException e) {
+            send(exchange, 404, "application/json; charset=utf-8", GSON.toJson(error("unknown_module", e.getMessage())));
+        }
+        catch (Exception e) {
+            send(exchange, 503, "application/json; charset=utf-8", GSON.toJson(error("legacy_mirror_failed", e.getMessage())));
+        }
     }
 
 

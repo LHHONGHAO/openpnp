@@ -29,6 +29,7 @@ import java.awt.Dimension;
 import java.awt.EventQueue;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.Graphics2D;
 import java.awt.GraphicsDevice;
 import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
@@ -41,6 +42,7 @@ import java.awt.event.ComponentListener;
 import java.awt.event.KeyEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.awt.image.BufferedImage;
 import java.awt.KeyEventDispatcher;
 import java.awt.KeyboardFocusManager;
 import java.beans.PropertyChangeEvent;
@@ -355,7 +357,7 @@ public class MainFrame extends JFrame {
 
         // Optional loopback-only bridge for the modern UI. The Swing UI remains the primary UI.
         try {
-            LocalApiServer.start(configuration, this::openLegacyModule);
+            LocalApiServer.start(configuration, this::openLegacyModule, this::renderLegacyModule);
         }
         catch (Exception e) {
             Logger.warn(e, "Unable to start the optional OpenPnP local UI API.");
@@ -1270,30 +1272,28 @@ public class MainFrame extends JFrame {
     }
 
     /**
-     * Opens an existing OpenPnP panel from the modern local UI.
-     * The existing Swing panel and its original business logic remain authoritative.
+     * Resolves the original Swing panel that hosts the given workbench module.
+     * The original panel and its business logic remain authoritative.
      */
-    private void openLegacyModule(String moduleId) {
-        final Component target;
+    private Component getLegacyModulePanel(String moduleId) {
         switch (moduleId) {
             case "pcb":
-                target = jobPanel;
-                break;
+                return jobPanel;
             case "feeders":
-                target = feedersPanel;
-                break;
+                return feedersPanel;
             case "parts":
-                target = partsPanel;
-                break;
+                return partsPanel;
             case "vision":
-                target = visionSettingsPanel;
-                break;
+                return visionSettingsPanel;
             case "system":
-                target = machineSetupPanel;
-                break;
+                return machineSetupPanel;
             default:
                 throw new IllegalArgumentException("Unsupported legacy module: " + moduleId);
         }
+    }
+
+    private void openLegacyModule(String moduleId) {
+        final Component target = getLegacyModulePanel(moduleId);
         SwingUtilities.invokeLater(() -> {
             tabs.setSelectedComponent(target);
             setExtendedState(JFrame.NORMAL);
@@ -1301,6 +1301,43 @@ public class MainFrame extends JFrame {
             toFront();
             requestFocus();
         });
+    }
+
+    /**
+     * Renders the original Swing panel for a workbench module into an image so the
+     * modern UI can mirror it without duplicating the legacy business logic.
+     */
+    public BufferedImage renderLegacyModule(String moduleId) throws Exception {
+        final Component target = getLegacyModulePanel(moduleId);
+        final BufferedImage[] image = new BufferedImage[1];
+        final Exception[] failure = new Exception[1];
+        SwingUtilities.invokeAndWait(() -> {
+            try {
+                int width = target.getWidth();
+                int height = target.getHeight();
+                if (width <= 0 || height <= 0) {
+                    Dimension preferred = target.getPreferredSize();
+                    width = Math.max(1, preferred.width);
+                    height = Math.max(1, preferred.height);
+                }
+                BufferedImage snapshot = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+                Graphics2D graphics = snapshot.createGraphics();
+                try {
+                    target.printAll(graphics);
+                }
+                finally {
+                    graphics.dispose();
+                }
+                image[0] = snapshot;
+            }
+            catch (Exception e) {
+                failure[0] = e;
+            }
+        });
+        if (failure[0] != null) {
+            throw failure[0];
+        }
+        return image[0];
     }
 
     private ComponentListener mainFrameListener = new ComponentAdapter() {

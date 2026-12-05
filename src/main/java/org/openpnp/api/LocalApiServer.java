@@ -29,6 +29,7 @@ import com.google.gson.GsonBuilder;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.openpnp.machine.reference.axis.ReferenceControllerAxis;
+import org.openpnp.machine.reference.driver.GcodeDriver;
 import org.openpnp.model.Configuration;
 import org.openpnp.model.Length;
 import org.openpnp.spi.Axis;
@@ -67,6 +68,7 @@ public final class LocalApiServer {
         candidate.createContext("/api/v1/camera-devices", exchange -> handleJson(exchange, LocalApiServer::cameraDevices));
         candidate.createContext("/api/v1/camera-devices/", LocalApiServer::handleDeviceFrame);
         candidate.createContext("/api/v1/config/apply", LocalApiServer::handleApplyConfig);
+        candidate.createContext("/api/v1/test-output", LocalApiServer::handleTestOutput);
         candidate.createContext("/api/v1/legacy/", LocalApiServer::handleLegacyMirror);
         candidate.createContext("/api/v1/ui/open/", LocalApiServer::handleLegacyUi);
         candidate.setExecutor(Executors.newCachedThreadPool(runnable -> {
@@ -197,6 +199,56 @@ public final class LocalApiServer {
         }
         catch (Exception e) {
             send(exchange, 500, "application/json; charset=utf-8", GSON.toJson(error("apply_failed", e.getMessage())));
+        }
+    }
+
+    /** Sends one whitelisted output test command (M800-M811) through the machine's G-code driver. */
+    private static void handleTestOutput(HttpExchange exchange) throws IOException {
+        if (!prepare(exchange)) return;
+        if (!"POST".equals(exchange.getRequestMethod())) {
+            send(exchange, 405, "application/json; charset=utf-8", GSON.toJson(error("method_not_allowed", "POST required")));
+            return;
+        }
+        Configuration config = configuration;
+        Machine machine = config == null ? null : config.getMachine();
+        if (machine == null) {
+            send(exchange, 503, "application/json; charset=utf-8", GSON.toJson(error("machine_unavailable", "OpenPnP machine is not ready")));
+            return;
+        }
+        String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        Map<?, ?> payload = GSON.fromJson(body, Map.class);
+        String command = payload == null || payload.get("command") == null ? "" : payload.get("command").toString().trim();
+        if (!command.matches("M8(0[0-9]|1[01])")) {
+            send(exchange, 400, "application/json; charset=utf-8",
+                    GSON.toJson(error("invalid_command", "command must be one of M800-M811")));
+            return;
+        }
+        if (!machine.isEnabled()) {
+            send(exchange, 409, "application/json; charset=utf-8",
+                    GSON.toJson(error("machine_not_enabled", "机器未使能，请先在 OpenPnP 中连接并启用机器")));
+            return;
+        }
+        GcodeDriver driver = null;
+        for (Driver candidate : machine.getDrivers()) {
+            if (candidate instanceof GcodeDriver) {
+                driver = (GcodeDriver) candidate;
+                break;
+            }
+        }
+        if (driver == null) {
+            send(exchange, 503, "application/json; charset=utf-8",
+                    GSON.toJson(error("driver_unavailable", "未找到 GcodeDriver")));
+            return;
+        }
+        try {
+            driver.sendCommand(command, 3000);
+            Map<String, Object> result = new LinkedHashMap<String, Object>();
+            result.put("sent", true);
+            result.put("command", command);
+            send(exchange, 200, "application/json; charset=utf-8", GSON.toJson(result));
+        }
+        catch (Exception e) {
+            send(exchange, 503, "application/json; charset=utf-8", GSON.toJson(error("command_failed", e.getMessage())));
         }
     }
 
@@ -356,7 +408,7 @@ public final class LocalApiServer {
         }
         String id = URLDecoder.decode(path.substring(prefix.length(), path.length() - suffix.length()), "UTF-8");
         try {
-            BufferedImage image = latestDeviceFrame(id);
+            BufferedImage image = latestDeviceFrame(id, 2000);
             if (image == null) {
                 send(exchange, 503, "application/json; charset=utf-8",
                         GSON.toJson(error("device_frame_unavailable", "Camera device is not producing frames")));
@@ -458,7 +510,8 @@ public final class LocalApiServer {
     private static final Object DEVICE_GRABBER_LOCK = new Object();
     private static final Map<String, DeviceFrameGrabber> deviceGrabbers = new LinkedHashMap<String, DeviceFrameGrabber>();
 
-    private static BufferedImage latestDeviceFrame(String id) {
+    /** Waits up to the given timeout for the background grabber to produce its first frame. */
+    private static BufferedImage latestDeviceFrame(String id, long timeoutMilliseconds) {
         DeviceFrameGrabber grabber;
         synchronized (DEVICE_GRABBER_LOCK) {
             java.util.Iterator<Map.Entry<String, DeviceFrameGrabber>> iterator = deviceGrabbers.entrySet().iterator();
@@ -473,7 +526,20 @@ public final class LocalApiServer {
             }
             grabber.touch();
         }
-        return grabber.latestFrame();
+        long deadline = System.currentTimeMillis() + Math.max(0, timeoutMilliseconds);
+        BufferedImage frame = grabber.latestFrame();
+        while (frame == null && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(50);
+            }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            grabber.touch();
+            frame = grabber.latestFrame();
+        }
+        return frame;
     }
 
     private static void handleFrame(HttpExchange exchange, Machine machine) throws IOException {

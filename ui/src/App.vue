@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { openPnpApi, type AxisConfig, type CameraDevice, type LengthValue, type MachineStatus } from './api/openpnp'
+import { openPnpApi, type AxisConfig, type CameraDevice, type CameraInfo, type LengthValue, type MachineStatus } from './api/openpnp'
 import { defaultMachineStructure, deriveRequiredAxes, validateMachineStructure, type HeadStructure } from './domain/machine-structure'
 import {
   Activity, AlertOctagon, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Camera, Check,
@@ -84,6 +84,7 @@ const mainboardConfig = reactive({
   zMaxPin: '1.29', zMinPin: '1.28', zHoming: 'max',
   topLightOutput: 'mos1', bottomLightOutput: 'mos2',
   head1VacuumOutput: 'mos3', head2VacuumOutput: 'mos4',
+  pumpOutput: 'mos5', auxOutput: 'mos6',
   auxButton1: 'disabled', auxButton2: 'disabled'
 })
 const currentBoardProfile = computed(() => boardProfiles[mainboardConfig.boardType] ?? boardProfiles.smoothie)
@@ -114,15 +115,13 @@ async function connectMainboard() {
     boardConnecting.value = false
   }
 }
-// 限位引脚随主板引脚命名规则切换（Smoothie 1.xx/2.xx，SKR P1_xx/P2_xx）。
-const limitPinOptions = computed(() => currentBoardProfile.value.pinStyle.startsWith('P')
-  ? ['P1_24', 'P1_25', 'P1_26', 'P1_27', 'P1_28', 'P1_29', 'P2_0', 'P2_1', 'P2_2', 'P2_3', 'P2_4', 'P2_5', 'P2_6', 'P2_7']
-  : ['1.24', '1.25', '1.26', '1.27', '1.28', '1.29', '2.0', '2.1', '2.2', '2.3', '2.4', '2.5', '2.6', '2.7'])
 const outputOptions = [
   { value: 'mos1', label: 'MOS1 (2.4)' },
   { value: 'mos2', label: 'MOS2 (2.5 PWM)' },
   { value: 'mos3', label: 'MOS3 / 风扇 (2.6)' },
   { value: 'mos4', label: 'MOS4 / 热端 (2.7)' },
+  { value: 'mos5', label: 'MOS5 / 气泵' },
+  { value: 'mos6', label: 'MOS6 / 扩展' },
   { value: 'disabled', label: '不启用' }
 ]
 const auxButtonOptions = [
@@ -131,6 +130,114 @@ const auxButtonOptions = [
   { value: 'topLight', label: '开关上灯' },
   { value: 'vacuum', label: '开关真空' }
 ]
+type OutputChannelKey = 'topLightOutput' | 'bottomLightOutput' | 'head1VacuumOutput' | 'head2VacuumOutput' | 'pumpOutput' | 'auxOutput'
+const outputChannels: { key: OutputChannelKey; title: string }[] = [
+  { key: 'topLightOutput', title: '顶部相机补光灯 (M800/801)' },
+  { key: 'bottomLightOutput', title: '底部相机补光灯 (M802/803)' },
+  { key: 'head1VacuumOutput', title: '机头 1 真空阀 (M804/805)' },
+  { key: 'head2VacuumOutput', title: '机头 2 真空阀 (M806/807)' },
+  { key: 'pumpOutput', title: '气泵 (M808/809)' },
+  { key: 'auxOutput', title: '扩展输出 (M810/811)' }
+]
+// 每个 MOS 通道在固件中的开关指令，测试时按所选引脚发送对应指令。
+const mosTestCommands: Record<string, { on: string; off: string }> = {
+  mos1: { on: 'M800', off: 'M801' },
+  mos2: { on: 'M802', off: 'M803' },
+  mos3: { on: 'M804', off: 'M805' },
+  mos4: { on: 'M806', off: 'M807' },
+  mos5: { on: 'M808', off: 'M809' },
+  mos6: { on: 'M810', off: 'M811' }
+}
+// 所有引脚下拉框按当前主板型号加载全板可引用引脚（Smoothie 1.0–1.31 / 2.0–2.9，SKR P1_xx / P2_xx）。
+const limitPinOptions = computed(() => {
+  const pStyle = currentBoardProfile.value.pinStyle.startsWith('P')
+  const names: string[] = []
+  for (let bank = 1; bank <= 2; bank++) {
+    const max = bank === 1 ? 31 : 9
+    for (let index = 0; index <= max; index++) {
+      names.push(pStyle ? `P${bank}_${index}` : `${bank}.${index}`)
+    }
+  }
+  return names
+})
+// MOS 引脚已由带功能标签的 MOS 选项覆盖，其余全板引脚追加到输出下拉框。
+const mosPinNames = ['2.4', '2.5', '2.6', '2.7', '2.8', '2.9']
+const outputPinOptions = computed(() => [
+  ...outputOptions.filter(option => option.value !== 'disabled'),
+  ...limitPinOptions.value
+    .filter(pin => !mosPinNames.includes(pin))
+    .map(pin => ({ value: pin, label: pin })),
+  { value: 'disabled', label: '不启用' }
+])
+const limitPinDefaults: Record<string, string> = {
+  xMaxPin: '1.25', xMinPin: '1.24', yMaxPin: '1.27', yMinPin: '1.26', zMaxPin: '1.29', zMinPin: '1.28'
+}
+const outputPinDefaults: Record<OutputChannelKey, string> = {
+  topLightOutput: 'mos1', bottomLightOutput: 'mos2', head1VacuumOutput: 'mos3',
+  head2VacuumOutput: 'mos4', pumpOutput: 'mos5', auxOutput: 'mos6'
+}
+function convertPinName(pin: string, pStyle: boolean) {
+  if (pStyle) {
+    const match = pin.match(/^(\d+)\.(\d+)$/)
+    return match ? `P${match[1]}_${match[2]}` : pin
+  }
+  const match = pin.match(/^P(\d+)_(\d+)$/)
+  return match ? `${match[1]}.${match[2]}` : pin
+}
+// 切换主板后把引脚名转换为当前命名规则；未选择或不可用时回到该功能的常用引脚。
+function normalizePinsForBoard() {
+  const pStyle = currentBoardProfile.value.pinStyle.startsWith('P')
+  const valid = new Set(limitPinOptions.value)
+  for (const field of Object.keys(limitPinDefaults)) {
+    const converted = convertPinName(mainboardConfig[field as keyof typeof mainboardConfig], pStyle)
+    mainboardConfig[field as keyof typeof mainboardConfig] = valid.has(converted)
+      ? converted
+      : convertPinName(limitPinDefaults[field], pStyle)
+  }
+  for (const channel of outputChannels) {
+    const value = mainboardConfig[channel.key]
+    if (value === 'disabled' || value in mosTestCommands) continue
+    const converted = convertPinName(value, pStyle)
+    mainboardConfig[channel.key] = valid.has(converted) ? converted : outputPinDefaults[channel.key]
+  }
+}
+watch(() => mainboardConfig.boardType, () => normalizePinsForBoard())
+const openOutputMenu = ref<OutputChannelKey | null>(null)
+const outputTesting = ref<OutputChannelKey | null>(null)
+const outputActive = reactive<Record<string, boolean>>({})
+const outputTestStatus = ref('')
+function outputOptionLabel(value: string) {
+  return outputPinOptions.value.find(option => option.value === value)?.label ?? value
+}
+function toggleOutputMenu(key: OutputChannelKey) {
+  openOutputMenu.value = openOutputMenu.value === key ? null : key
+}
+function closeOutputMenu() { openOutputMenu.value = null }
+function selectOutput(key: OutputChannelKey, value: string) {
+  mainboardConfig[key] = value
+  outputActive[key] = false
+  openOutputMenu.value = null
+  outputTestStatus.value = ''
+}
+async function toggleOutputTest(key: OutputChannelKey) {
+  const selection = mainboardConfig[key]
+  const commands = mosTestCommands[selection]
+  if (!commands || outputTesting.value) return
+  const enable = !outputActive[key]
+  outputTesting.value = key
+  outputTestStatus.value = ''
+  try {
+    await openPnpApi.testOutput(enable ? commands.on : commands.off)
+    outputActive[key] = enable
+    outputTestStatus.value = `${outputOptionLabel(selection)} 已发送 ${enable ? commands.on : commands.off}（${enable ? '开' : '关'}）`
+  }
+  catch (error) {
+    outputTestStatus.value = error instanceof Error ? error.message : '测试指令发送失败'
+  }
+  finally {
+    outputTesting.value = null
+  }
+}
 function mosCommandLines(selection: string, mos: string, on: string, off: string) {
   if (selection !== mos) return [] as string[]
   return [`switch.${mos}.output_on_command ${on}`, `switch.${mos}.output_off_command ${off}`, '']
@@ -154,6 +261,7 @@ const headStructureHints: Record<HeadStructure, string> = {
 }
 const headStructureHint = computed(() => headStructureHints[machineStructure.headStructure])
 const machineStatus = ref<MachineStatus | null>(null)
+const machineCameras = ref<CameraInfo[]>([])
 const cameraDevices = ref<CameraDevice[]>([])
 const apiConnected = ref(false)
 const apiError = ref('')
@@ -167,11 +275,41 @@ const topCameraInfo = computed(() => cameraDevices.value.find(device => device.i
 const bottomCameraInfo = computed(() => cameraDevices.value.find(device => device.id === machineStructure.bottomCameraId) ?? null)
 // 操作面板不再提供相机选择，直接显示机器配置中选定的相机画面（优先顶部相机）。
 const operationCamera = computed(() => topCameraInfo.value ?? bottomCameraInfo.value)
-const operationCameraFrameUrl = computed(() => operationCamera.value
-  ? openPnpApi.deviceFrameUrl(operationCamera.value.id) + '?t=' + frameTick.value
-  : '')
+// 已应用配置的相机由 OpenPnP 自身持有设备，直接打开物理设备会冲突（取不到画面），
+// 因此优先通过 OpenPnP 相机 C1/C2 取流，仅在尚未应用配置时回退到物理设备取流。
+const operationMachineCamera = computed(() => {
+  const top = topCameraInfo.value
+  const bottom = bottomCameraInfo.value
+  const role = top ? 'C1' : bottom ? 'C2' : null
+  const name = top?.name ?? bottom?.name
+  if (!role || !name) return null
+  return machineCameras.value.find(camera => camera.id === role && camera.name === name) ?? null
+})
+const operationCameraFrameUrl = computed(() => {
+  if (operationMachineCamera.value) return openPnpApi.frameUrl(operationMachineCamera.value.id) + '?t=' + frameTick.value
+  return operationCamera.value ? openPnpApi.deviceFrameUrl(operationCamera.value.id) + '?t=' + frameTick.value : ''
+})
 const cameraFrameFailed = ref(false)
-watch(() => operationCamera.value?.id, () => { cameraFrameFailed.value = false })
+let cameraRetryTimer: number | undefined
+watch(() => operationCamera.value?.id, () => {
+  cameraFrameFailed.value = false
+  if (cameraRetryTimer !== undefined) { window.clearTimeout(cameraRetryTimer); cameraRetryTimer = undefined }
+})
+// 相机取流首次请求可能仍在初始化，失败后延迟重试，避免一次失败就永久停在占位图。
+function handleCameraFrameError() {
+  cameraFrameFailed.value = true
+  if (cameraRetryTimer !== undefined) window.clearTimeout(cameraRetryTimer)
+  cameraRetryTimer = window.setTimeout(() => {
+    cameraRetryTimer = undefined
+    if (!operationCamera.value || !apiConnected.value) return
+    frameTick.value = Date.now()
+    cameraFrameFailed.value = false
+  }, 1000)
+}
+function handleCameraFrameLoad() {
+  cameraFrameFailed.value = false
+  if (cameraRetryTimer !== undefined) { window.clearTimeout(cameraRetryTimer); cameraRetryTimer = undefined }
+}
 // 未重构模块直接镜像原版 Swing 页面，业务逻辑仍由原版处理。
 const legacyMirrorUrl = computed(() => apiConnected.value && activeCategoryInfo.value.mode === 'legacy'
   ? openPnpApi.legacyFrameUrl(activeCategoryInfo.value.id) + '?t=' + legacyFrameTick.value
@@ -282,6 +420,8 @@ function buildConfigTxt() {
     ...mosCommandLines(mainboardConfig.bottomLightOutput, 'mos2', 'M802', 'M803'),
     ...mosCommandLines(mainboardConfig.head1VacuumOutput, 'mos3', 'M804', 'M805'),
     ...mosCommandLines(mainboardConfig.head2VacuumOutput, 'mos4', 'M806', 'M807'),
+    ...mosCommandLines(mainboardConfig.pumpOutput, 'mos5', 'M808', 'M809'),
+    ...mosCommandLines(mainboardConfig.auxOutput, 'mos6', 'M810', 'M811'),
     ...(mainboardConfig.auxButton1 !== 'disabled' ? [`# 扩展物理按键 1: ${auxButtonOptions.find(o => o.value === mainboardConfig.auxButton1)?.label ?? ''}`, ''] : []),
     ...(mainboardConfig.auxButton2 !== 'disabled' ? [`# 扩展物理按键 2: ${auxButtonOptions.find(o => o.value === mainboardConfig.auxButton2)?.label ?? ''}`, ''] : []),
     '## 系统安全', 'endstops_enable                              true', 'homing_order                                 ZXY', `uart0.baud_rate                              ${mainboardConfig.baudRate}`
@@ -297,10 +437,14 @@ function cameraXml(device: CameraDevice | null, id: string, looking: 'Up' | 'Dow
   const cameraClass = device.source === 'openpnp'
     ? 'org.openpnp.machine.reference.camera.OpenPnpCaptureCamera'
     : 'org.openpnp.machine.reference.camera.Webcams'
+  // 属性名必须遵循 simple-xml 的 HyphenStyle（unique-id / format-id / device-id），
+  // 并补齐 units-per-pixel 与 format-id，否则 OpenPnP 无法加载或打开相机。
   const deviceAttribute = device.source === 'openpnp'
-    ? `uniqueId="${escapeXml(device.id)}"`
-    : `deviceId="${escapeXml(device.id)}"`
-  return `<camera class="${cameraClass}" id="${id}" name="${escapeXml(device.name)}" looking="${looking}" ${deviceAttribute} />`
+    ? `unique-id="${escapeXml(device.id)}" format-id="1"`
+    : `device-id="${escapeXml(device.id)}"`
+  return `<camera class="${cameraClass}" id="${id}" name="${escapeXml(device.name)}" looking="${looking}" ${deviceAttribute}>
+        <units-per-pixel units="Millimeters" x="0.04233" y="0.04233" z="0.0" rotation="0.0"/>
+      </camera>`
 }
 function buildMachineXml() {
   const p = currentBoardProfile.value
@@ -321,8 +465,12 @@ function buildMachineXml() {
       ${bottomCamera}
     </cameras>` : ''}
     <heads><head class="org.openpnp.machine.reference.ReferenceHead" id="H1" name="H1">${topCamera ? `<cameras>${topCamera}</cameras>` : ''}<nozzles>
-      <nozzle class="org.openpnp.machine.reference.ReferenceNozzle" id="N1" name="N1" axis-X-id="AX_X" axis-Y-id="AX_Y" axis-Z-id="AX_Z1" axis-rotation-id="AX_C1" />
-      ${secondNozzle ? `<nozzle class="org.openpnp.machine.reference.ReferenceNozzle" id="N2" name="N2" axis-X-id="AX_X" axis-Y-id="AX_Y" axis-Z-id="${machineStructure.headStructure === 'independent' ? 'AX_Z2' : 'AX_Z1'}" axis-rotation-id="AX_C2" />` : ''}
+      <nozzle class="org.openpnp.machine.reference.ReferenceNozzle" id="N1" name="N1" axis-X-id="AX_X" axis-Y-id="AX_Y" axis-Z-id="AX_Z1" axis-rotation-id="AX_C1">
+        <head-offsets units="Millimeters" x="0.0" y="0.0" z="0.0" rotation="0.0"/>
+      </nozzle>
+      ${secondNozzle ? `<nozzle class="org.openpnp.machine.reference.ReferenceNozzle" id="N2" name="N2" axis-X-id="AX_X" axis-Y-id="AX_Y" axis-Z-id="${machineStructure.headStructure === 'independent' ? 'AX_Z2' : 'AX_Z1'}" axis-rotation-id="AX_C2">
+        <head-offsets units="Millimeters" x="0.0" y="0.0" z="0.0" rotation="0.0"/>
+      </nozzle>` : ''}
     </nozzles></head></heads>
     <drivers><driver class="org.openpnp.machine.reference.driver.GcodeDriver" id="${p.driverId}" name="${p.driverName}" baud="${mainboardConfig.baudRate}"><!-- X/Y/Z steps/mm: ${stepsPerMm(motionConfig.xAngle, motionConfig.xMicrosteps, motionConfig.xPitch, motionConfig.xTeeth)} / ${stepsPerMm(motionConfig.yAngle, motionConfig.yMicrosteps, motionConfig.yPitch, motionConfig.yTeeth)} / ${zStepsPerMm()} --></driver></drivers>
   </machine>
@@ -353,6 +501,7 @@ type AxisDraft = AxisConfig & {
   wrapAroundRotation: boolean
   resolution: number
   stepsPerUnit: number
+  pending?: boolean
 }
 const axes = ref<AxisDraft[]>([])
 const selectedAxisId = ref('')
@@ -393,12 +542,33 @@ function readAxisDrafts(): Record<string, AxisDraft> {
   }
   catch { return {} }
 }
+// 轴列表以机器结构为准补齐吸嘴旋转轴：数量必须与前面设置的吸嘴数量一致。
+// 尚未写入机器的轴标记为“待应用”，应用配置并重启 OpenPnP 后转为真实轴。
+function ensureNozzleAxes() {
+  const requiredRotations = requiredAxes.value.filter(name => name.startsWith('C'))
+  const requiredSet = new Set(requiredRotations)
+  axes.value = axes.value.filter(axis => !axis.pending || requiredSet.has(axis.name))
+  const drafts = readAxisDrafts()
+  for (const name of requiredRotations) {
+    if (axes.value.some(axis => axis.name === name)) continue
+    const id = `AX_${name}`
+    const template = axes.value.find(axis => axis.type === 'Rotation')
+    const base: AxisDraft = template
+      ? JSON.parse(JSON.stringify(template)) as AxisDraft
+      : normalizeAxis({ id, name, type: 'Rotation', controller: true })
+    base.id = id
+    base.name = name
+    base.pending = true
+    axes.value.push({ ...base, ...(drafts[id] ?? {}) })
+  }
+  if (!axes.value.some(axis => axis.id === selectedAxisId.value)) selectedAxisId.value = axes.value[0]?.id ?? ''
+}
 async function refreshAxes() {
   try {
     const list = await openPnpApi.axes()
     const drafts = readAxisDrafts()
     axes.value = list.map(axis => ({ ...normalizeAxis(axis), ...(drafts[axis.id] ?? {}) }))
-    if (!axes.value.some(axis => axis.id === selectedAxisId.value)) selectedAxisId.value = axes.value[0]?.id ?? ''
+    ensureNozzleAxes()
     axisLoadStatus.value = ''
   }
   catch (error) {
@@ -472,6 +642,7 @@ async function applyWorkbenchConfig() {
 async function refreshMachineData() {
   try {
     machineStatus.value = await openPnpApi.status()
+    machineCameras.value = await openPnpApi.cameras()
     apiConnected.value = true; apiError.value = ''; legacyFrameTick.value = Date.now()
   } catch (error) { apiConnected.value = false; apiError.value = error instanceof Error ? error.message : '本地服务不可用' }
 }
@@ -484,25 +655,30 @@ async function refreshCameraDevices() {
     if (machineStructure.bottomCameraId && !devices.some(device => device.id === machineStructure.bottomCameraId)) machineStructure.bottomCameraId = null
   } catch { /* 设备枚举失败时保持未选择状态 */ }
 }
+watch(() => requiredAxes.value.join(','), () => ensureNozzleAxes())
 watch(operationWidth, width => localStorage.setItem('openpnp.operationPanelWidth', String(width)))
 onMounted(() => {
   clampOperationWidth(operationWidth.value)
   loadWorkbenchConfig()
+  normalizePinsForBoard()
   void refreshMachineData()
   void refreshCameraDevices()
   void refreshAxes()
   refreshTimer = window.setInterval(() => void refreshMachineData(), 2500)
   // 相机画面独立刷新，保证已配置相机时有连续的实时图像。
   frameTimer = window.setInterval(() => {
-    if (operationCamera.value && apiConnected.value) frameTick.value = Date.now()
+    if (operationCamera.value && apiConnected.value && !cameraFrameFailed.value) frameTick.value = Date.now()
   }, 300)
   window.addEventListener('resize', handleWindowResize)
+  document.addEventListener('click', closeOutputMenu)
 })
 onUnmounted(() => {
   if (refreshTimer !== undefined) window.clearInterval(refreshTimer)
   if (frameTimer !== undefined) window.clearInterval(frameTimer)
+  if (cameraRetryTimer !== undefined) window.clearTimeout(cameraRetryTimer)
   window.removeEventListener('resize', handleWindowResize)
   window.removeEventListener('pointermove', resizeOperationPanel)
+  document.removeEventListener('click', closeOutputMenu)
 })
 </script>
 
@@ -518,7 +694,7 @@ onUnmounted(() => {
         <div class="camera-card">
           <div class="camera-toolbar"><strong><Video :size="16" />实时相机画面</strong><span>{{ operationCamera?.name ?? '未配置相机' }}</span></div>
           <div class="camera-view">
-            <img v-if="operationCamera && apiConnected && !cameraFrameFailed" :src="operationCameraFrameUrl" :alt="operationCamera.name" class="live-camera-image" @error="cameraFrameFailed = true" @load="cameraFrameFailed = false" />
+            <img v-if="operationCamera && apiConnected && !cameraFrameFailed" :src="operationCameraFrameUrl" :alt="operationCamera.name" class="live-camera-image" @error="handleCameraFrameError" @load="handleCameraFrameLoad" />
             <div v-else class="camera-placeholder"><Camera :size="34" /><strong>{{ operationCamera ? (cameraFrameFailed ? '相机画面不可用' : '等待相机画面') : '尚未选择相机' }}</strong><small>{{ operationCamera ? (cameraFrameFailed ? '设备未能输出画面，请检查相机是否被其他程序占用' : '相机画面加载中') : '请在机器配置的相机分配中先选择相机' }}</small></div>
             <div class="crosshair"></div>
           </div>
@@ -705,14 +881,28 @@ onUnmounted(() => {
                     </section>
                     <section :ref="element => setSectionRef(3, element as Element | null)" class="form-section setting-section">
                       <div class="form-section-heading"><div><h3>电磁阀与辅助设备</h3><p>配置补光灯、真空阀和扩展物理按键对应的输出通道，未启用的设备不写入配置。</p></div><span>04</span></div>
+                      <div class="output-grid">
+                        <label v-for="channel in outputChannels" :key="channel.key">{{ channel.title }}
+                          <div class="pin-split" @click.stop>
+                            <button type="button" class="pin-split-main" :class="{ active: outputActive[channel.key] }" :disabled="mainboardConfig[channel.key] === 'disabled' || !mosTestCommands[mainboardConfig[channel.key]] || outputTesting === channel.key" :title="mainboardConfig[channel.key] === 'disabled' ? '请先选择引脚' : !mosTestCommands[mainboardConfig[channel.key]] ? '该引脚没有可用的测试指令' : '点击发送测试开/关指令'" @click="toggleOutputTest(channel.key)">
+                              <span class="pin-split-dot"></span>{{ outputOptionLabel(mainboardConfig[channel.key]) }}
+                            </button>
+                            <button type="button" class="pin-split-arrow" aria-label="选择引脚" @click="toggleOutputMenu(channel.key)">
+                              <ChevronDown :size="14" />
+                            </button>
+                            <div v-if="openOutputMenu === channel.key" class="pin-menu">
+                              <button v-for="option in outputPinOptions" :key="channel.key + option.value" type="button" class="pin-menu-item" :class="{ selected: mainboardConfig[channel.key] === option.value }" @click="selectOutput(channel.key, option.value)">
+                                <span>{{ option.label }}</span><Check v-if="mainboardConfig[channel.key] === option.value" :size="13" />
+                              </button>
+                            </div>
+                          </div>
+                        </label>
+                      </div>
                       <div class="device-grid">
-                        <label>顶部相机补光灯 (M800/801)<select v-model="mainboardConfig.topLightOutput"><option v-for="option in outputOptions" :key="'top'+option.value" :value="option.value">{{ option.label }}</option></select></label>
-                        <label>底部相机补光灯 (M802/803)<select v-model="mainboardConfig.bottomLightOutput"><option v-for="option in outputOptions" :key="'bottom'+option.value" :value="option.value">{{ option.label }}</option></select></label>
-                        <label>机头 1 真空阀 (M804/805)<select v-model="mainboardConfig.head1VacuumOutput"><option v-for="option in outputOptions" :key="'h1'+option.value" :value="option.value">{{ option.label }}</option></select></label>
-                        <label>机头 2 真空阀 (M806/807)<select v-model="mainboardConfig.head2VacuumOutput"><option v-for="option in outputOptions" :key="'h2'+option.value" :value="option.value">{{ option.label }}</option></select></label>
                         <label>扩展物理按键 1 (G28 归零)<select v-model="mainboardConfig.auxButton1"><option v-for="option in auxButtonOptions" :key="'aux1'+option.value" :value="option.value">{{ option.label }}</option></select></label>
                         <label>扩展物理按键 2 (开关上灯)<select v-model="mainboardConfig.auxButton2"><option v-for="option in auxButtonOptions" :key="'aux2'+option.value" :value="option.value">{{ option.label }}</option></select></label>
                       </div>
+                      <p v-if="outputTestStatus" class="output-test-status">{{ outputTestStatus }}</p>
                     </section>
                     <section :ref="element => setSectionRef(4, element as Element | null)" class="form-section setting-section">
                       <div class="form-section-heading"><div><h3>配置文件输出</h3><p>机器结构和主板配置共同生成固件配置与 OpenPnP 配置片段。</p></div><span>05</span></div>
@@ -729,9 +919,10 @@ onUnmounted(() => {
                           <button v-for="axis in axes" :key="axis.id" class="axis-config-item" :class="{ chosen: axis.id === selectedAxisId }" @click="selectedAxisId = axis.id">
                             <span class="axis-config-badge">{{ axis.type ?? '?' }}</span>
                             <span class="axis-config-name">{{ axis.name }}</span>
-                            <small>{{ axis.letter }}</small>
+                            <small>{{ axis.pending ? '待应用' : axis.letter }}</small>
                           </button>
                           <p v-if="!axes.length" class="axis-config-empty">{{ axisLoadStatus || '等待 OpenPnP 机器数据…' }}</p>
+                          <p v-else-if="axes.some(axis => axis.pending)" class="axis-config-empty">标记“待应用”的吸嘴轴会在应用配置并重启 OpenPnP 后生效。</p>
                         </aside>
                         <div v-if="selectedAxis" class="axis-config-editor">
                           <div class="motor-card">

@@ -49,6 +49,23 @@ export const openPnpApi = {
     if (!response.ok) throw new Error(`写入 OpenPnP 配置失败（HTTP ${response.status}）`)
     return response.json() as Promise<{ applied: boolean; directory: string; files: string[] }>
   },
+  testOutput: async (command: string) => {
+    const response = await fetch(`${API_BASE}/test-output`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command })
+    })
+    if (!response.ok) {
+      let message = `测试引脚指令发送失败（HTTP ${response.status}）`
+      try {
+        const body = await response.json() as { message?: string }
+        if (body?.message) message = body.message
+      }
+      catch { /* 保留默认提示 */ }
+      throw new Error(message)
+    }
+    return response.json() as Promise<{ sent: boolean; command: string }>
+  },
   openLegacyModule: async (moduleId: string) => {
     const response = await fetch(`${API_BASE}/ui/open/${encodeURIComponent(moduleId)}`, { method: 'POST' })
     if (!response.ok) throw new Error(`无法打开原版模块（HTTP ${response.status}）`)

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { openPnpApi, type CameraInfo, type MachineStatus } from './api/openpnp'
+import { openPnpApi, type AxisConfig, type CameraInfo, type LengthValue, type MachineStatus } from './api/openpnp'
 import { defaultMachineStructure, deriveRequiredAxes, validateMachineStructure, type HeadStructure } from './domain/machine-structure'
 import {
   Activity, AlertOctagon, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Camera, Check,
@@ -21,7 +21,7 @@ type Stage = { title: string; description: string; icon: any; sections: string[]
 const stages: Stage[] = [
   { title: '机器结构', description: '先定义机器总体结构、机头、吸嘴及相机安装关系。机器结构是后续硬件资源分配的基础。', icon: Layers3, sections: ['结构类型', '基础配置', '相机分配'] },
   { title: '主板与固件', description: '选择主板、校验引脚并同步生成固件 config.txt 与 OpenPnP machine.xml。', icon: Cpu, sections: ['主板型号', '电机引脚配置', '限位与归位', '电磁阀与辅助设备', '配置文件输出'] },
-  { title: '运动轴配置', description: '根据机器结构生成所需运动轴，再分配电机与驱动资源。', icon: Move, sections: ['轴列表', '电机参数', '运动参数', '行程与限位'] },
+  { title: '轴配置', description: '对应原版 OpenPnP 机器轴配置，逐个轴设置类型、驱动、原点、限位与运动属性。', icon: Move, sections: ['轴列表', '属性', '主控设定', '运动属性设置'] },
   { title: '坐标与位置', description: '设置机器原点、归位位置、工作区域及机构坐标关系。', icon: SlidersHorizontal, sections: ['机器原点', '归位位置', '工作区域', '机构坐标'] },
   { title: '相机与标定', description: '配置相机并建立图像、机器和吸嘴之间的坐标关系。', icon: Camera, sections: ['相机设备', '图像预览', '毫米像素标定', '偏移标定'] },
   { title: '外围设备', description: '飞达、吸嘴、真空、气阀和照明等设备在本阶段逐步接入。', icon: Wrench, sections: ['外围设备清单', '设备接口', '功能测试'] },
@@ -36,6 +36,19 @@ const currentSection = computed(() => currentStage.value.sections[activeSection.
 const sectionRefs = new Map<number, HTMLElement>()
 const selectedMachineType = ref('龙门式')
 const machineStructure = reactive({ ...defaultMachineStructure })
+// 每个机头的吸嘴数量由机头结构决定：独立结构每个机头 1 个吸嘴，吸嘴对结构（往返式/翘板式）每个机头 2 个吸嘴。
+const nozzlesPerHeadByStructure: Record<HeadStructure, number> = {
+  independent: 1,
+  reciprocating: 2,
+  rocker: 2
+}
+watch(
+  () => machineStructure.headStructure,
+  structure => {
+    machineStructure.nozzlesPerHead = nozzlesPerHeadByStructure[structure]
+  },
+  { immediate: true }
+)
 const motionConfig = reactive({
   kinematics: 'cartesian', xAngle: 1.8, xMicrosteps: 16, xPitch: 2, xTeeth: 20,
   yAngle: 1.8, yMicrosteps: 16, yPitch: 2, yTeeth: 20,
@@ -123,6 +136,9 @@ function mosCommandLines(selection: string, mos: string, on: string, off: string
   return [`switch.${mos}.output_on_command ${on}`, `switch.${mos}.output_off_command ${off}`, '']
 }
 const exportStatus = ref('')
+const saveStatus = ref('')
+const applyStatus = ref('')
+const applying = ref(false)
 const structureIssues = computed(() => validateMachineStructure(machineStructure))
 const requiredAxes = computed(() => deriveRequiredAxes(machineStructure))
 // 独立吸嘴：每个吸嘴一个 Z 轴；吸嘴对（往返式/翘板式）：每对共用一个 Z 轴。
@@ -309,6 +325,141 @@ function downloadMainboardConfig() {
   downloadFile(`${base}-machine.xml`, buildMachineXml(), 'application/xml;charset=utf-8')
   exportStatus.value = 'config.txt 与 machine.xml 已生成'
 }
+const CONFIG_STORAGE_KEY = 'openpnp.workbenchConfig'
+// 轴配置：对应原版 OpenPnP 机器轴业务，字段与 AxisConfigurationWizard 保持一致。
+type AxisDraft = AxisConfig & {
+  homeCoordinate: LengthValue
+  softLimitLow: LengthValue
+  softLimitHigh: LengthValue
+  safeZoneLow: LengthValue
+  safeZoneHigh: LengthValue
+  feedratePerSecond: LengthValue
+  accelerationPerSecond2: LengthValue
+  softLimitLowEnabled: boolean
+  softLimitHighEnabled: boolean
+  safeZoneLowEnabled: boolean
+  safeZoneHighEnabled: boolean
+  invertLinearRotational: boolean
+  limitRotation: boolean
+  wrapAroundRotation: boolean
+  resolution: number
+  stepsPerUnit: number
+}
+const axes = ref<AxisDraft[]>([])
+const selectedAxisId = ref('')
+const selectedAxis = computed(() => axes.value.find(axis => axis.id === selectedAxisId.value) ?? null)
+const axisLoadStatus = ref('')
+const feedRatePerMinute = computed(() => (selectedAxis.value?.feedratePerSecond.value ?? 0) * 60)
+function normalizeAxis(axis: AxisConfig): AxisDraft {
+  const units = axis.units ?? 'Millimeters'
+  const length = (value?: LengthValue | null): LengthValue => value ?? { value: 0, units }
+  return {
+    ...axis,
+    homeCoordinate: length(axis.homeCoordinate),
+    softLimitLow: length(axis.softLimitLow),
+    softLimitHigh: length(axis.softLimitHigh),
+    safeZoneLow: length(axis.safeZoneLow),
+    safeZoneHigh: length(axis.safeZoneHigh),
+    feedratePerSecond: length(axis.feedratePerSecond),
+    accelerationPerSecond2: length(axis.accelerationPerSecond2),
+    softLimitLowEnabled: axis.softLimitLowEnabled ?? false,
+    softLimitHighEnabled: axis.softLimitHighEnabled ?? false,
+    safeZoneLowEnabled: axis.safeZoneLowEnabled ?? false,
+    safeZoneHighEnabled: axis.safeZoneHighEnabled ?? false,
+    invertLinearRotational: axis.invertLinearRotational ?? false,
+    limitRotation: axis.limitRotation ?? false,
+    wrapAroundRotation: axis.wrapAroundRotation ?? false,
+    resolution: axis.resolution ?? 0.0001,
+    stepsPerUnit: axis.stepsPerUnit ?? 0
+  }
+}
+function readAxisDrafts(): Record<string, AxisDraft> {
+  const raw = localStorage.getItem(CONFIG_STORAGE_KEY)
+  if (!raw) return {}
+  try {
+    const snapshot = JSON.parse(raw) as Partial<WorkbenchSnapshot>
+    const drafts: Record<string, AxisDraft> = {}
+    for (const axis of snapshot.axes ?? []) drafts[axis.id] = axis
+    return drafts
+  }
+  catch { return {} }
+}
+async function refreshAxes() {
+  try {
+    const list = await openPnpApi.axes()
+    const drafts = readAxisDrafts()
+    axes.value = list.map(axis => ({ ...normalizeAxis(axis), ...(drafts[axis.id] ?? {}) }))
+    if (!axes.value.some(axis => axis.id === selectedAxisId.value)) selectedAxisId.value = axes.value[0]?.id ?? ''
+    axisLoadStatus.value = ''
+  }
+  catch (error) {
+    axisLoadStatus.value = `轴配置加载失败：${error instanceof Error ? error.message : '未知错误'}`
+  }
+}
+function updateStepsPerUnit(axis: AxisDraft, raw: string) {
+  const steps = Number(raw)
+  if (Number.isFinite(steps) && steps > 0) axis.resolution = Number((1 / steps).toFixed(6))
+}
+type WorkbenchSnapshot = {
+  machineStructure: typeof machineStructure
+  motionConfig: typeof motionConfig
+  mainboardConfig: typeof mainboardConfig
+  nozzleMotorConfigs: Record<number, NozzleMotorConfig>
+  selectedMachineType: string
+  axes: AxisDraft[]
+}
+// 保存页面数据到本地，下次启动时回填各业务输入框。
+function saveWorkbenchConfig() {
+  const snapshot: WorkbenchSnapshot = {
+    machineStructure: { ...machineStructure },
+    motionConfig: { ...motionConfig },
+    mainboardConfig: { ...mainboardConfig },
+    nozzleMotorConfigs: JSON.parse(JSON.stringify(nozzleMotorConfigs)) as Record<number, NozzleMotorConfig>,
+    selectedMachineType: selectedMachineType.value,
+    axes: JSON.parse(JSON.stringify(axes.value)) as AxisDraft[]
+  }
+  localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(snapshot))
+  saveStatus.value = `已保存 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`
+}
+function loadWorkbenchConfig() {
+  const raw = localStorage.getItem(CONFIG_STORAGE_KEY)
+  if (!raw) return
+  try {
+    const snapshot = JSON.parse(raw) as Partial<WorkbenchSnapshot>
+    if (snapshot.machineStructure) Object.assign(machineStructure, snapshot.machineStructure)
+    if (snapshot.motionConfig) Object.assign(motionConfig, snapshot.motionConfig)
+    if (snapshot.mainboardConfig) Object.assign(mainboardConfig, snapshot.mainboardConfig)
+    if (snapshot.nozzleMotorConfigs) {
+      for (const [key, value] of Object.entries(snapshot.nozzleMotorConfigs)) nozzleMotorConfigs[Number(key)] = value
+    }
+    if (snapshot.selectedMachineType) selectedMachineType.value = snapshot.selectedMachineType
+    // 吸嘴数量始终由机头结构推导，避免加载到过期值。
+    machineStructure.nozzlesPerHead = nozzlesPerHeadByStructure[machineStructure.headStructure] ?? 1
+    saveStatus.value = '已加载上次保存的配置'
+  } catch {
+    localStorage.removeItem(CONFIG_STORAGE_KEY)
+  }
+}
+// 应用：把生成的 machine.xml 与 config.txt 写入 OpenPnP 配置目录。
+async function applyWorkbenchConfig() {
+  if (applying.value) return
+  if (structureIssues.value.length) {
+    applyStatus.value = '请先修正机器结构参数'
+    return
+  }
+  applying.value = true
+  applyStatus.value = ''
+  try {
+    const result = await openPnpApi.applyConfig(buildMachineXml(), buildConfigTxt())
+    applyStatus.value = `已写入 ${result.directory}`
+  }
+  catch (error) {
+    applyStatus.value = `应用失败：${error instanceof Error ? error.message : '未知错误'}`
+  }
+  finally {
+    applying.value = false
+  }
+}
 async function refreshMachineData() {
   try {
     const [status, list] = await Promise.all([openPnpApi.status(), openPnpApi.cameras()])
@@ -321,7 +472,9 @@ async function refreshMachineData() {
 watch(operationWidth, width => localStorage.setItem('openpnp.operationPanelWidth', String(width)))
 onMounted(() => {
   clampOperationWidth(operationWidth.value)
+  loadWorkbenchConfig()
   void refreshMachineData()
+  void refreshAxes()
   refreshTimer = window.setInterval(() => void refreshMachineData(), 2500)
   window.addEventListener('resize', handleWindowResize)
 })
@@ -403,7 +556,7 @@ onUnmounted(() => {
                   <section :ref="element => setSectionRef(1, element as Element | null)" class="form-section setting-section">
                     <div class="form-section-heading"><div><h3>基础配置</h3><p>定义机器名称、机头和吸嘴组成。</p></div><span>02</span></div>
                     <div class="field-grid"><label>机器名称<input v-model="machineStructure.name" maxlength="80" /></label></div>
-                    <div class="head-config-row"><label>机头数量<input v-model.number="machineStructure.headCount" type="number" min="1" max="8" /></label><label>机头结构<select v-model="machineStructure.headStructure"><option value="independent">独立吸嘴单元</option><option value="reciprocating">往返式吸嘴对</option><option value="rocker">翘板式吸嘴对</option></select></label><label>每个机头吸嘴数量<input v-model.number="machineStructure.nozzlesPerHead" type="number" min="1" max="16" /></label></div>
+                    <div class="head-config-row"><label>机头数量<input v-model.number="machineStructure.headCount" type="number" min="1" max="8" /></label><label>机头结构<select v-model="machineStructure.headStructure"><option value="independent">独立吸嘴单元</option><option value="reciprocating">往返式吸嘴对</option><option value="rocker">翘板式吸嘴对</option></select></label><label>每个机头吸嘴数量<input :value="machineStructure.nozzlesPerHead" type="number" disabled title="由机头结构自动决定：独立吸嘴单元 1 个，往返式/翘板式吸嘴对 2 个" /></label></div>
                     <p class="head-structure-hint">{{ headStructureHint }}</p>
                     <div class="motion-config"><div class="subsection-label">运动学与步距换算</div><div class="field-grid"><label>运动学<select v-model="motionConfig.kinematics"><option value="cartesian">Cartesian 笛卡尔直角</option><option value="corexy">CoreXY 交叉同步带</option></select></label><label>X/Y 步进角<select v-model.number="motionConfig.xAngle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.xMicrosteps" type="number" min="1" /></label><label>同步带齿距<input v-model.number="motionConfig.xPitch" type="number" min="0.1" step="0.1" /></label><label>同步轮齿数<input v-model.number="motionConfig.xTeeth" type="number" min="1" /></label></div><div class="steps-summary"><span>X {{ stepsPerMm(motionConfig.xAngle, motionConfig.xMicrosteps, motionConfig.xPitch, motionConfig.xTeeth) }} steps/mm</span><span>Y {{ stepsPerMm(motionConfig.yAngle, motionConfig.yMicrosteps, motionConfig.yPitch, motionConfig.yTeeth) }} steps/mm</span><span>Z {{ zStepsPerMm() }} steps/mm</span></div></div>
                     <div class="structure-summary"><div><small>机器结构</small><b>{{ machineStructure.topology === 'gantry' ? '龙门式' : '自定义' }}</b></div><div><small>机头数量</small><b>{{ machineStructure.headCount }}</b></div><div><small>吸嘴总数</small><b>{{ machineStructure.headCount * machineStructure.nozzlesPerHead }}</b></div><div><small>需求运动轴</small><b>{{ requiredAxes.join(' / ') }}</b></div></div>
@@ -415,7 +568,7 @@ onUnmounted(() => {
                     <div class="motor-card"><h4>吸嘴旋转电机 C1</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.c1Angle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.c1Microsteps" type="number" min="1" /></label><label>减速比<input v-model.number="motionConfig.c1Pitch" type="number" min="0.1" step="0.1" /></label><label>输出齿数<input v-model.number="motionConfig.c1Teeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.c1Angle, motionConfig.c1Microsteps, motionConfig.c1Pitch, motionConfig.c1Teeth) }} steps/degree</span></div>
                     <div v-if="machineStructure.headCount * machineStructure.nozzlesPerHead > 1" class="motor-card"><h4>吸嘴旋转电机 C2</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.c2Angle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.c2Microsteps" type="number" min="1" /></label><label>减速比<input v-model.number="motionConfig.c2Pitch" type="number" min="0.1" step="0.1" /></label><label>输出齿数<input v-model.number="motionConfig.c2Teeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.c2Angle, motionConfig.c2Microsteps, motionConfig.c2Pitch, motionConfig.c2Teeth) }} steps/degree</span></div>
                   </section>
-                  <section class="form-section setting-section motor-settings-inline"><div class="form-section-heading"><div><h3>X / Y / Z / C1 电机参数</h3><p>在机器结构阶段直接填写各运动轴和吸嘴旋转电机参数。</p></div><span>04</span></div><div v-if="machineStructure.headStructure === 'rocker'" class="head-structure-diagram diagram-above-motors">
+                  <section class="form-section setting-section motor-settings-inline"><div class="form-section-heading"><div><h3>X / Y / Z / C1 电机参数</h3><p>在机器结构阶段直接填写各运动轴和吸嘴旋转电机参数。</p></div><span>04</span></div><div class="axis-settings-row"><div class="motor-card"><h4>X 轴电机</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.xAngle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.xMicrosteps" type="number" min="1" /></label><label>同步带齿距<input v-model.number="motionConfig.xPitch" type="number" min="0.1" step="0.1" /></label><label>同步轮齿数<input v-model.number="motionConfig.xTeeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.xAngle, motionConfig.xMicrosteps, motionConfig.xPitch, motionConfig.xTeeth) }} steps/mm</span></div><div class="motor-card"><h4>Y 轴电机</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.yAngle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.yMicrosteps" type="number" min="1" /></label><label>同步带齿距<input v-model.number="motionConfig.yPitch" type="number" min="0.1" step="0.1" /></label><label>同步轮齿数<input v-model.number="motionConfig.yTeeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.yAngle, motionConfig.yMicrosteps, motionConfig.yPitch, motionConfig.yTeeth) }} steps/mm</span></div><div v-if="machineStructure.headStructure === 'rocker'" class="head-structure-diagram diagram-above-motors">
                     <div class="head-structure-diagram-head"><strong>翘板式吸嘴对示意图</strong><span>摆臂 · 滚轮 · 凸轮结构</span></div>
                     <svg viewBox="0 0 520 340" role="img" aria-label="翘板式吸嘴对结构示意图">
                       <rect x="120" y="125" width="80" height="70" class="rocker-blue" />
@@ -444,7 +597,7 @@ onUnmounted(() => {
                       <line x1="352" y1="145" x2="364" y2="145" class="rocker-dim" />
                       <text x="368" y="131" class="rocker-label" text-anchor="start">滚轮间距</text>
                     </svg>
-                  </div><div class="axis-settings-row"><div class="motor-card"><h4>X 轴电机</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.xAngle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.xMicrosteps" type="number" min="1" /></label><label>同步带齿距<input v-model.number="motionConfig.xPitch" type="number" min="0.1" step="0.1" /></label><label>同步轮齿数<input v-model.number="motionConfig.xTeeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.xAngle, motionConfig.xMicrosteps, motionConfig.xPitch, motionConfig.xTeeth) }} steps/mm</span></div><div class="motor-card"><h4>Y 轴电机</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.yAngle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.yMicrosteps" type="number" min="1" /></label><label>同步带齿距<input v-model.number="motionConfig.yPitch" type="number" min="0.1" step="0.1" /></label><label>同步轮齿数<input v-model.number="motionConfig.yTeeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.yAngle, motionConfig.yMicrosteps, motionConfig.yPitch, motionConfig.yTeeth) }} steps/mm</span></div><div class="motor-card"><h4>Z 轴升降电机</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.zAngle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.zMicrosteps" type="number" min="1" /></label><template v-if="machineStructure.headStructure === 'rocker'"><label>凸轮半径（mm）<input v-model.number="motionConfig.zCamRadius" type="number" min="0.1" step="0.1" /></label></template><template v-else><label>丝杆导程（mm）<input v-model.number="motionConfig.zPitch" type="number" min="0.1" step="0.1" /></label><label>传动齿数<input v-model.number="motionConfig.zTeeth" type="number" min="1" /></label></template></div><span class="motor-result">{{ zStepsPerMm() }} steps/mm</span></div><div class="motor-card"><h4>吸嘴旋转电机 C1</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.c1Angle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.c1Microsteps" type="number" min="1" /></label><label>减速比<input v-model.number="motionConfig.c1Pitch" type="number" min="0.1" step="0.1" /></label><label>输出齿数<input v-model.number="motionConfig.c1Teeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.c1Angle, motionConfig.c1Microsteps, motionConfig.c1Pitch, motionConfig.c1Teeth) }} steps/degree</span></div></div></section>
+                  </div><div class="motor-card"><h4>Z 轴升降电机</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.zAngle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.zMicrosteps" type="number" min="1" /></label><template v-if="machineStructure.headStructure === 'rocker'"><label>凸轮半径（mm）<input v-model.number="motionConfig.zCamRadius" type="number" min="0.1" step="0.1" /></label></template><template v-else><label>丝杆导程（mm）<input v-model.number="motionConfig.zPitch" type="number" min="0.1" step="0.1" /></label><label>传动齿数<input v-model.number="motionConfig.zTeeth" type="number" min="1" /></label></template></div><span class="motor-result">{{ zStepsPerMm() }} steps/mm</span></div><div class="motor-card"><h4>吸嘴旋转电机 C1</h4><div class="field-grid"><label>步进角<select v-model.number="motionConfig.c1Angle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="motionConfig.c1Microsteps" type="number" min="1" /></label><label>减速比<input v-model.number="motionConfig.c1Pitch" type="number" min="0.1" step="0.1" /></label><label>输出齿数<input v-model.number="motionConfig.c1Teeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(motionConfig.c1Angle, motionConfig.c1Microsteps, motionConfig.c1Pitch, motionConfig.c1Teeth) }} steps/degree</span></div></div></section>
                   <section class="form-section setting-section nozzle-motor-settings"><div class="form-section-heading"><div><h3>吸嘴电机配置</h3><p>吸嘴电机数量与每个机头的吸嘴数量自动对应。</p></div><span>{{ nozzleMotorIndexes.length }}</span></div><div class="axis-settings-row"><div v-for="index in nozzleMotorIndexes" :key="index" class="motor-card"><h4>吸嘴旋转电机 C{{ index }}</h4><div class="field-grid"><label>步进角<select v-model.number="nozzleMotor(index).angle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="nozzleMotor(index).microsteps" type="number" min="1" /></label><label>减速比<input v-model.number="nozzleMotor(index).ratio" type="number" min="0.1" step="0.1" /></label><label>输出齿数<input v-model.number="nozzleMotor(index).teeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(nozzleMotor(index).angle, nozzleMotor(index).microsteps, nozzleMotor(index).ratio, nozzleMotor(index).teeth) }} steps/degree</span></div></div></section>
                   <section :ref="element => setSectionRef(2, element as Element | null)" class="form-section setting-section">
                     <div class="form-section-heading"><div><h3>相机分配</h3><p>加载时自动搜索相机设备；所选相机作为顶部/底部默认相机写入 machine.xml，未选择则不生成相机配置。</p></div><span>03</span></div>
@@ -547,11 +700,63 @@ onUnmounted(() => {
                     </section>
                   </div>
                 </template>
+                <template v-else-if="activeStage === 2">
+                  <div class="fluid-sections">
+                    <section class="form-section setting-section">
+                      <div class="form-section-heading"><div><h3>轴配置</h3><p>读取当前机器的轴配置，字段与原版 OpenPnP 轴配置向导一致。</p></div><span>{{ axes.length }}</span></div>
+                      <div class="axis-config-layout">
+                        <aside class="axis-config-list">
+                          <button v-for="axis in axes" :key="axis.id" class="axis-config-item" :class="{ chosen: axis.id === selectedAxisId }" @click="selectedAxisId = axis.id">
+                            <span class="axis-config-badge">{{ axis.type ?? '?' }}</span>
+                            <span class="axis-config-name">{{ axis.name }}</span>
+                            <small>{{ axis.letter }}</small>
+                          </button>
+                          <p v-if="!axes.length" class="axis-config-empty">{{ axisLoadStatus || '等待 OpenPnP 机器数据…' }}</p>
+                        </aside>
+                        <div v-if="selectedAxis" class="axis-config-editor">
+                          <div class="motor-card">
+                            <h4>属性</h4>
+                            <div class="field-grid">
+                              <label>类型<select v-model="selectedAxis.type"><option value="X">X</option><option value="Y">Y</option><option value="Z">Z</option><option value="Rotation">Rotation</option></select></label>
+                              <label>命名<input v-model="selectedAxis.name" /></label>
+                            </div>
+                          </div>
+                          <div class="motor-card">
+                            <h4>主控设定</h4>
+                            <div class="field-grid">
+                              <label>驱动名称<select v-model="selectedAxis.driverId"><option v-if="selectedAxis.driverId" :value="selectedAxis.driverId">{{ selectedAxis.driverName || selectedAxis.driverId }}</option><option v-else value="">未分配</option><option v-for="driver in machineStatus?.drivers ?? []" :key="driver.id" :value="driver.id">{{ driver.name }}</option></select></label>
+                              <label>轴字母<input v-model="selectedAxis.letter" /></label>
+                              <label class="axis-checkbox"><span>线性轴 ↔ 旋转轴</span><input v-model="selectedAxis.invertLinearRotational" type="checkbox" /></label>
+                              <label>原点坐标<input v-model.number="selectedAxis.homeCoordinate.value" type="number" step="0.001" /></label>
+                              <label>分辨率 [{{ selectedAxis.units || 'Millimeters' }}]<input v-model.number="selectedAxis.resolution" type="number" step="0.0001" min="0.0001" /></label>
+                              <label>步数 / 单位<input :value="selectedAxis.resolution > 0 ? Number((1 / selectedAxis.resolution).toFixed(4)) : 0" type="number" step="1" @change="updateStepsPerUnit(selectedAxis, ($event.target as HTMLInputElement).value)" /></label>
+                            </div>
+                          </div>
+                          <div class="motor-card">
+                            <h4>运动属性设置</h4>
+                            <div class="axis-limit-grid">
+                              <label>低-软限位<input v-model.number="selectedAxis.softLimitLow.value" type="number" step="0.001" /><span><input v-model="selectedAxis.softLimitLowEnabled" type="checkbox" />启用?</span></label>
+                              <label>安全区-低限位<input v-model.number="selectedAxis.safeZoneLow.value" type="number" step="0.001" /><span><input v-model="selectedAxis.safeZoneLowEnabled" type="checkbox" />启用?</span></label>
+                              <label>安全区-高限位<input v-model.number="selectedAxis.safeZoneHigh.value" type="number" step="0.001" /><span><input v-model="selectedAxis.safeZoneHighEnabled" type="checkbox" />启用?</span></label>
+                              <label>高-软限位<input v-model.number="selectedAxis.softLimitHigh.value" type="number" step="0.001" /><span><input v-model="selectedAxis.softLimitHighEnabled" type="checkbox" />启用?</span></label>
+                            </div>
+                            <div class="field-grid">
+                              <label>进给速率 Feed Rate [/s]<input v-model.number="selectedAxis.feedratePerSecond.value" type="number" step="0.1" /></label>
+                              <label>进给速率 Feed Rate [/min]<input :value="feedRatePerMinute.toFixed(1)" type="number" readonly /></label>
+                              <label>加速度 Acceleration [/s²]<input v-model.number="selectedAxis.accelerationPerSecond2.value" type="number" step="0.1" /></label>
+                            </div>
+                          </div>
+                          <p v-if="!selectedAxis.controller" class="pin-hint">该轴为虚拟轴，仅支持原点坐标等基础属性。</p>
+                        </div>
+                      </div>
+                    </section>
+                  </div>
+                </template>
                 <template v-else>
                   <div class="legacy-stage-note"><div class="note-icon"><component :is="currentStage.icon" :size="27" /></div><h3>{{ currentSection }}</h3><p>{{ currentStage.description }}</p><span>该阶段当前保留原版 OpenPnP 配置入口；新版表单将在完成业务审计和数据适配后逐步替换。</span></div>
                 </template>
               </div>
-              <footer class="content-footer"><button class="secondary-action" :disabled="activeStage === 0" @click="selectStage(activeStage - 1)">上一步</button><div><span class="save-hint">{{ structureIssues.length ? '请检查机器结构参数' : '草稿仅保存在当前界面，尚未写入 OpenPnP 配置' }}</span><button class="primary-action" :disabled="activeStage === 6 || (activeStage === 0 && structureIssues.length > 0)" @click="selectStage(activeStage + 1)">下一步 <ArrowRight :size="16" /></button></div></footer>
+              <footer class="content-footer"><button class="secondary-action" :disabled="activeStage === 0" @click="selectStage(activeStage - 1)">上一步</button><div><span class="save-hint">{{ applyStatus || saveStatus || (structureIssues.length ? '请检查机器结构参数' : '保存后下次启动自动回填；应用会写入 OpenPnP 配置文件') }}</span><button class="secondary-action" @click="saveWorkbenchConfig">保存</button><button class="primary-action" :disabled="applying || structureIssues.length > 0" @click="applyWorkbenchConfig">{{ applying ? '应用中…' : '应用' }}</button></div></footer>
             </section>
           </div>
         </template>
@@ -604,10 +809,28 @@ onUnmounted(() => {
 </template>
 <style>
 .motion-config { display: none; }
+.axis-config-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 14px; align-items: start; }
+.axis-config-list { display: flex; flex-direction: column; gap: 6px; }
+.axis-config-item { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border: 1px solid #dbe5ef; border-radius: 7px; background: #fff; cursor: pointer; text-align: left; color: #34475b; font-size: 11px; }
+.axis-config-item.chosen { border-color: #0a6cff; background: #eef5ff; color: #0a5cd6; }
+.axis-config-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 22px; padding: 0 4px; border-radius: 5px; background: #e8f1fd; color: #0a6cff; font-size: 9px; font-weight: 600; }
+.axis-config-name { flex: 1; }
+.axis-config-item small { color: #7e8c9a; }
+.axis-config-empty { margin: 0; font-size: 10px; color: #7e8c9a; }
+.axis-config-editor { display: flex; flex-direction: column; gap: 12px; }
+.axis-config-editor .motor-card { padding: 13px; border: 1px solid #dbe5ef; border-radius: 8px; background: #f8fafc; }
+.axis-config-editor .motor-card .field-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 0; }
+.axis-limit-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+.axis-limit-grid label { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 10px; color: #657487; }
+.axis-limit-grid label input[type="number"] { flex: 1; min-width: 0; height: 34px; border: 1px solid var(--line); border-radius: 6px; padding: 0 8px; background: #fff; color: #344457; font-size: 11px; }
+.axis-limit-grid label span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.axis-checkbox { flex-direction: row !important; align-items: center !important; gap: 8px; }
+.axis-checkbox input { width: 14px; height: 14px; }
+@media (max-width: 1100px) { .axis-config-layout { grid-template-columns: 1fr; } }
 .axis-settings-row { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; visibility: visible !important; }
 .axis-settings-row .motor-card { display: block !important; visibility: visible !important; }
 .axis-settings-row .motor-card { margin-top: 0; }
-.motor-settings-inline .axis-settings-row > .motor-card:nth-child(4) { display: none !important; }
+.motor-settings-inline .axis-settings-row > .motor-card:last-child { display: none !important; }
 .retrofit-motor-settings .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .retrofit-motor-settings { display: none; }
 .retrofit-motor-settings h3 { margin: 0 0 14px; color: #34475b; font-size: 14px; }

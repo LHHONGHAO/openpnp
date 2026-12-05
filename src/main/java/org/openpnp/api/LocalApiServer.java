@@ -6,11 +6,15 @@ package org.openpnp.api;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,9 +26,12 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import org.openpnp.machine.reference.axis.ReferenceControllerAxis;
 import org.openpnp.model.Configuration;
+import org.openpnp.model.Length;
 import org.openpnp.spi.Axis;
 import org.openpnp.spi.Camera;
+import org.openpnp.spi.ControllerAxis;
 import org.openpnp.spi.Driver;
 import org.openpnp.spi.Head;
 import org.openpnp.spi.Machine;
@@ -34,6 +41,7 @@ public final class LocalApiServer {
     public static final int DEFAULT_PORT = 4174;
     private static final Gson GSON = new GsonBuilder().serializeNulls().create();
     private static volatile HttpServer server;
+    private static volatile Configuration configuration;
     private static volatile Consumer<String> legacyModuleOpener;
     private static volatile LegacyModuleRenderer legacyModuleRenderer;
     private LocalApiServer() { }
@@ -45,13 +53,16 @@ public final class LocalApiServer {
 
     public static synchronized void start(Configuration configuration, Consumer<String> opener,
             LegacyModuleRenderer renderer) throws IOException {
+        LocalApiServer.configuration = configuration;
         legacyModuleOpener = opener;
         legacyModuleRenderer = renderer;
         if (server != null) return;
         HttpServer candidate = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), DEFAULT_PORT), 0);
         candidate.createContext("/api/v1/status", exchange -> handleJson(exchange, () -> status(configuration.getMachine())));
         candidate.createContext("/api/v1/cameras", exchange -> handleJson(exchange, () -> cameras(configuration.getMachine())));
+        candidate.createContext("/api/v1/axes", exchange -> handleJson(exchange, () -> axes(configuration.getMachine())));
         candidate.createContext("/api/v1/cameras/", exchange -> handleFrame(exchange, configuration.getMachine()));
+        candidate.createContext("/api/v1/config/apply", LocalApiServer::handleApplyConfig);
         candidate.createContext("/api/v1/legacy/", LocalApiServer::handleLegacyMirror);
         candidate.createContext("/api/v1/ui/open/", LocalApiServer::handleLegacyUi);
         candidate.setExecutor(Executors.newCachedThreadPool(runnable -> {
@@ -137,6 +148,51 @@ public final class LocalApiServer {
         }
     }
 
+    /** Writes the generated machine.xml and mainboard config.txt into the OpenPnP configuration directory. */
+    private static void handleApplyConfig(HttpExchange exchange) throws IOException {
+        if (!prepare(exchange)) return;
+        if (!"POST".equals(exchange.getRequestMethod())) {
+            send(exchange, 405, "application/json; charset=utf-8", GSON.toJson(error("method_not_allowed", "POST required")));
+            return;
+        }
+        Configuration config = configuration;
+        if (config == null) {
+            send(exchange, 503, "application/json; charset=utf-8", GSON.toJson(error("configuration_unavailable", "OpenPnP configuration is not ready")));
+            return;
+        }
+        try {
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            Map<?, ?> payload = GSON.fromJson(body, Map.class);
+            String machineXml = payload == null || payload.get("machineXml") == null ? "" : payload.get("machineXml").toString();
+            String configTxt = payload == null || payload.get("configTxt") == null ? "" : payload.get("configTxt").toString();
+            if (!machineXml.contains("<openpnp-machine")) {
+                send(exchange, 400, "application/json; charset=utf-8",
+                        GSON.toJson(error("invalid_machine_xml", "machineXml must contain an openpnp-machine root element")));
+                return;
+            }
+            File directory = config.getConfigurationDirectory();
+            Files.createDirectories(directory.toPath());
+            Path machinePath = new File(directory, "machine.xml").toPath();
+            Path configPath = new File(directory, "config.txt").toPath();
+            if (Files.exists(machinePath)) {
+                Files.copy(machinePath, new File(directory, "machine.xml.bak").toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+            Files.write(machinePath, machineXml.getBytes(StandardCharsets.UTF_8));
+            Files.write(configPath, configTxt.getBytes(StandardCharsets.UTF_8));
+            Map<String, Object> result = new LinkedHashMap<String, Object>();
+            result.put("applied", true);
+            result.put("directory", directory.getAbsolutePath());
+            List<String> files = new ArrayList<String>();
+            files.add(machinePath.toString());
+            files.add(configPath.toString());
+            result.put("files", files);
+            send(exchange, 200, "application/json; charset=utf-8", GSON.toJson(result));
+        }
+        catch (Exception e) {
+            send(exchange, 500, "application/json; charset=utf-8", GSON.toJson(error("apply_failed", e.getMessage())));
+        }
+    }
+
     private interface Supplier { Object get() throws Exception; }
 
     private static void handleJson(HttpExchange exchange, Supplier supplier) throws IOException {
@@ -180,6 +236,58 @@ public final class LocalApiServer {
         }
         result.put("drivers", drivers);
         return result;
+    }
+
+    /** Detailed axis configuration mirroring the original OpenPnP axis wizard. */
+    private static List<Map<String, Object>> axes(Machine machine) {
+        List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
+        if (machine == null) return result;
+        for (Axis axis : machine.getAxes()) {
+            Map<String, Object> item = new LinkedHashMap<String, Object>();
+            item.put("id", axis.getId());
+            item.put("name", axis.getName());
+            item.put("type", axis.getType() == null ? null : axis.getType().name());
+            item.put("controller", axis instanceof ControllerAxis);
+            if (axis instanceof ControllerAxis) {
+                ControllerAxis controllerAxis = (ControllerAxis) axis;
+                Driver driver = controllerAxis.getDriver();
+                item.put("driverId", driver == null ? null : driver.getId());
+                item.put("driverName", driver == null ? null : driver.getName());
+                item.put("letter", controllerAxis.getLetter());
+                item.put("units", controllerAxis.getUnits() == null ? null : controllerAxis.getUnits().name());
+                item.put("homeCoordinate", lengthValue(controllerAxis.getHomeCoordinate()));
+            }
+            if (axis instanceof ReferenceControllerAxis) {
+                ReferenceControllerAxis referenceAxis = (ReferenceControllerAxis) axis;
+                item.put("invertLinearRotational", referenceAxis.isInvertLinearRotational());
+                item.put("limitRotation", referenceAxis.isLimitRotation());
+                item.put("wrapAroundRotation", referenceAxis.isWrapAroundRotation());
+                item.put("preMoveCommand", referenceAxis.getPreMoveCommand());
+                item.put("resolution", referenceAxis.getResolution());
+                item.put("stepsPerUnit", referenceAxis.getResolution() > 0 ? 1.0 / referenceAxis.getResolution() : 0);
+                item.put("softLimitLow", lengthValue(referenceAxis.getSoftLimitLow()));
+                item.put("softLimitLowEnabled", referenceAxis.isSoftLimitLowEnabled());
+                item.put("softLimitHigh", lengthValue(referenceAxis.getSoftLimitHigh()));
+                item.put("softLimitHighEnabled", referenceAxis.isSoftLimitHighEnabled());
+                item.put("safeZoneLow", lengthValue(referenceAxis.getSafeZoneLow()));
+                item.put("safeZoneLowEnabled", referenceAxis.isSafeZoneLowEnabled());
+                item.put("safeZoneHigh", lengthValue(referenceAxis.getSafeZoneHigh()));
+                item.put("safeZoneHighEnabled", referenceAxis.isSafeZoneHighEnabled());
+                item.put("feedratePerSecond", lengthValue(referenceAxis.getFeedratePerSecond()));
+                item.put("accelerationPerSecond2", lengthValue(referenceAxis.getAccelerationPerSecond2()));
+                item.put("jerkPerSecond3", lengthValue(referenceAxis.getJerkPerSecond3()));
+            }
+            result.add(item);
+        }
+        return result;
+    }
+
+    private static Map<String, Object> lengthValue(Length length) {
+        if (length == null) return null;
+        Map<String, Object> value = new LinkedHashMap<String, Object>();
+        value.put("value", length.getValue());
+        value.put("units", length.getUnits() == null ? null : length.getUnits().name());
+        return value;
     }
 
     private static List<Map<String, Object>> cameras(Machine machine) {

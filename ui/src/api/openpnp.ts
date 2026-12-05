@@ -6,6 +6,7 @@ export interface MachineStatus {
   axes?: AxisStatus[]; heads?: HeadStatus[]; drivers?: DriverStatus[]
 }
 export interface CameraInfo { id: string; name: string; looking: 'Up' | 'Down' | null; width: number; height: number }
+export interface CameraDevice { id: string; name: string; source: 'openpnp' | 'webcam' }
 export interface LengthValue { value: number; units: string | null }
 export interface AxisConfig {
   id: string; name: string; type: string | null
@@ -34,8 +35,10 @@ async function getJson<T>(path: string): Promise<T> {
 export const openPnpApi = {
   status: () => getJson<MachineStatus>('/status'),
   cameras: () => getJson<CameraInfo[]>('/cameras'),
+  cameraDevices: () => getJson<CameraDevice[]>('/camera-devices'),
   axes: () => getJson<AxisConfig[]>('/axes'),
   frameUrl: (cameraId: string) => `${API_BASE}/cameras/${encodeURIComponent(cameraId)}/frame.jpg`,
+  deviceFrameUrl: (deviceId: string) => `${API_BASE}/camera-devices/${encodeURIComponent(deviceId)}/frame.jpg`,
   legacyFrameUrl: (moduleId: string) => `${API_BASE}/legacy/${encodeURIComponent(moduleId)}/frame.png`,
   applyConfig: async (machineXml: string, configTxt: string) => {
     const response = await fetch(`${API_BASE}/config/apply`, {

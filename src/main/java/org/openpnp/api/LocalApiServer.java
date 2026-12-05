@@ -16,9 +16,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import javax.imageio.ImageIO;
@@ -62,6 +64,8 @@ public final class LocalApiServer {
         candidate.createContext("/api/v1/cameras", exchange -> handleJson(exchange, () -> cameras(configuration.getMachine())));
         candidate.createContext("/api/v1/axes", exchange -> handleJson(exchange, () -> axes(configuration.getMachine())));
         candidate.createContext("/api/v1/cameras/", exchange -> handleFrame(exchange, configuration.getMachine()));
+        candidate.createContext("/api/v1/camera-devices", exchange -> handleJson(exchange, LocalApiServer::cameraDevices));
+        candidate.createContext("/api/v1/camera-devices/", LocalApiServer::handleDeviceFrame);
         candidate.createContext("/api/v1/config/apply", LocalApiServer::handleApplyConfig);
         candidate.createContext("/api/v1/legacy/", LocalApiServer::handleLegacyMirror);
         candidate.createContext("/api/v1/ui/open/", LocalApiServer::handleLegacyUi);
@@ -79,6 +83,9 @@ public final class LocalApiServer {
         if (server != null) { server.stop(1); server = null; }
         legacyModuleOpener = null;
         legacyModuleRenderer = null;
+        synchronized (DEVICE_GRABBER_LOCK) {
+            deviceGrabbers.clear();
+        }
     }
 
     /** Serves a read-only PNG snapshot of an original Swing module panel. */
@@ -300,6 +307,173 @@ public final class LocalApiServer {
             item.put("width", camera.getWidth()); item.put("height", camera.getHeight()); result.add(item);
         }
         return result;
+    }
+
+    /** Enumerates physical camera devices attached to this machine (OpenPnP capture and webcam backends). */
+    private static List<Map<String, Object>> cameraDevices() {
+        List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
+        Set<String> seen = new HashSet<String>();
+        try {
+            org.openpnp.capture.OpenPnpCapture capture = new org.openpnp.capture.OpenPnpCapture();
+            for (org.openpnp.capture.CaptureDevice device : capture.getDevices()) {
+                String id = device.getUniqueId();
+                String name = device.getName() == null ? id : device.getName();
+                if (id == null || !seen.add(name.toLowerCase())) continue;
+                Map<String, Object> item = new LinkedHashMap<String, Object>();
+                item.put("id", id);
+                item.put("name", name);
+                item.put("source", "openpnp");
+                result.add(item);
+            }
+        } catch (Throwable t) { }
+        // OpenPnP capture 已列出物理设备时不再重复列出 webcam 后端的同名设备。
+        if (result.isEmpty()) {
+            try {
+                for (com.github.sarxos.webcam.Webcam webcam : com.github.sarxos.webcam.Webcam.getWebcams()) {
+                    String name = webcam.getName();
+                    if (name == null || !seen.add(name.toLowerCase())) continue;
+                    Map<String, Object> item = new LinkedHashMap<String, Object>();
+                    item.put("id", name);
+                    item.put("name", name);
+                    item.put("source", "webcam");
+                    result.add(item);
+                }
+            } catch (Throwable t) { }
+        }
+        return result;
+    }
+
+    /** Serves a live JPEG frame from a physical camera device selected in the workbench. */
+    private static void handleDeviceFrame(HttpExchange exchange) throws IOException {
+        if (!prepare(exchange)) return;
+        if (!"GET".equals(exchange.getRequestMethod())) {
+            send(exchange, 405, "application/json; charset=utf-8", "{\"error\":\"method_not_allowed\"}"); return;
+        }
+        String prefix = "/api/v1/camera-devices/", suffix = "/frame.jpg";
+        String path = exchange.getRequestURI().getPath();
+        if (!path.startsWith(prefix) || !path.endsWith(suffix)) {
+            send(exchange, 404, "application/json; charset=utf-8", "{\"error\":\"not_found\"}"); return;
+        }
+        String id = URLDecoder.decode(path.substring(prefix.length(), path.length() - suffix.length()), "UTF-8");
+        try {
+            BufferedImage image = latestDeviceFrame(id);
+            if (image == null) {
+                send(exchange, 503, "application/json; charset=utf-8",
+                        GSON.toJson(error("device_frame_unavailable", "Camera device is not producing frames")));
+                return;
+            }
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            if (!ImageIO.write(image, "jpg", output)) throw new IOException("JPEG encoder unavailable");
+            sendBytes(exchange, 200, "image/jpeg", output.toByteArray());
+        } catch (Exception e) {
+            send(exchange, 503, "application/json; charset=utf-8", GSON.toJson(error("device_capture_failed", e.getMessage())));
+        }
+    }
+
+    /** Keeps a background capture thread per device so native camera calls never block HTTP requests. */
+    private static final class DeviceFrameGrabber implements Runnable {
+        private final String id;
+        private volatile BufferedImage latest;
+        private volatile long latestTime;
+        private volatile long lastRequested = System.currentTimeMillis();
+
+        DeviceFrameGrabber(String id) {
+            this.id = id;
+            Thread thread = new Thread(this, "OpenPnP-DeviceFrame");
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        void touch() { lastRequested = System.currentTimeMillis(); }
+
+        BufferedImage latestFrame() {
+            BufferedImage image = latest;
+            return image != null && System.currentTimeMillis() - latestTime < 5000 ? image : null;
+        }
+
+        boolean isIdle() { return System.currentTimeMillis() - lastRequested > 20000; }
+
+        @Override
+        public void run() {
+            while (!isIdle()) {
+                org.openpnp.capture.OpenPnpCapture capture = null;
+                org.openpnp.capture.CaptureStream stream = null;
+                try {
+                    capture = new org.openpnp.capture.OpenPnpCapture();
+                    for (org.openpnp.capture.CaptureDevice device : capture.getDevices()) {
+                        if (!id.equals(device.getUniqueId())) continue;
+                        List<org.openpnp.capture.CaptureFormat> formats = device.getFormats();
+                        if (formats.isEmpty()) break;
+                        org.openpnp.capture.CaptureFormat chosen = formats.get(0);
+                        for (org.openpnp.capture.CaptureFormat format : formats) {
+                            org.openpnp.capture.library.CapFormatInfo info = format.getFormatInfo();
+                            if (info.width == 640 && info.height == 480) { chosen = format; break; }
+                        }
+                        stream = device.openStream(chosen);
+                        break;
+                    }
+                } catch (Throwable t) { }
+
+                if (stream == null) {
+                    closeQuietly(stream, capture);
+                    if (!sleepQuietly(1000)) return;
+                    continue;
+                }
+
+                long lastFrame = System.currentTimeMillis();
+                try {
+                    while (!isIdle()) {
+                        if (stream.hasNewFrame()) {
+                            BufferedImage image = stream.capture();
+                            if (image != null) { latest = image; latestTime = System.currentTimeMillis(); }
+                            lastFrame = System.currentTimeMillis();
+                        } else if (System.currentTimeMillis() - lastFrame > 3000) {
+                            break; // No frames for a while: reopen the device.
+                        } else {
+                            Thread.sleep(10);
+                        }
+                    }
+                } catch (Throwable t) {
+                } finally {
+                    closeQuietly(stream, capture);
+                }
+                if (!sleepQuietly(1000)) return;
+            }
+            synchronized (DEVICE_GRABBER_LOCK) {
+                if (deviceGrabbers.get(id) == this) deviceGrabbers.remove(id);
+            }
+        }
+
+        private static void closeQuietly(org.openpnp.capture.CaptureStream stream, org.openpnp.capture.OpenPnpCapture capture) {
+            try { if (stream != null) stream.close(); } catch (Throwable t) { }
+            try { if (capture != null) capture.close(); } catch (Throwable t) { }
+        }
+
+        private boolean sleepQuietly(long millis) {
+            try { Thread.sleep(millis); } catch (InterruptedException e) { return false; }
+            return true;
+        }
+    }
+
+    private static final Object DEVICE_GRABBER_LOCK = new Object();
+    private static final Map<String, DeviceFrameGrabber> deviceGrabbers = new LinkedHashMap<String, DeviceFrameGrabber>();
+
+    private static BufferedImage latestDeviceFrame(String id) {
+        DeviceFrameGrabber grabber;
+        synchronized (DEVICE_GRABBER_LOCK) {
+            java.util.Iterator<Map.Entry<String, DeviceFrameGrabber>> iterator = deviceGrabbers.entrySet().iterator();
+            while (iterator.hasNext()) {
+                Map.Entry<String, DeviceFrameGrabber> entry = iterator.next();
+                if (entry.getValue().isIdle()) iterator.remove();
+            }
+            grabber = deviceGrabbers.get(id);
+            if (grabber == null) {
+                grabber = new DeviceFrameGrabber(id);
+                deviceGrabbers.put(id, grabber);
+            }
+            grabber.touch();
+        }
+        return grabber.latestFrame();
     }
 
     private static void handleFrame(HttpExchange exchange, Machine machine) throws IOException {

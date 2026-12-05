@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { openPnpApi, type AxisConfig, type CameraInfo, type LengthValue, type MachineStatus } from './api/openpnp'
+import { openPnpApi, type AxisConfig, type CameraDevice, type LengthValue, type MachineStatus } from './api/openpnp'
 import { defaultMachineStructure, deriveRequiredAxes, validateMachineStructure, type HeadStructure } from './domain/machine-structure'
 import {
   Activity, AlertOctagon, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Camera, Check,
@@ -153,9 +153,8 @@ const headStructureHints: Record<HeadStructure, string> = {
   rocker: '翘板式吸嘴对：每对吸嘴共用一个 Z 轴电机，由旋转凸轮向下推、弹簧向上拉。'
 }
 const headStructureHint = computed(() => headStructureHints[machineStructure.headStructure])
-const selectedCamera = ref('')
 const machineStatus = ref<MachineStatus | null>(null)
-const cameras = ref<CameraInfo[]>([])
+const cameraDevices = ref<CameraDevice[]>([])
 const apiConnected = ref(false)
 const apiError = ref('')
 const legacyOpenStatus = ref('')
@@ -163,10 +162,16 @@ const legacyMirrorError = ref(false)
 const legacyFrameTick = ref(Date.now())
 const frameTick = ref(Date.now())
 let refreshTimer: number | undefined
-const selectedCameraInfo = computed(() => cameras.value.find(camera => camera.id === selectedCamera.value) ?? null)
-const topCameraInfo = computed(() => cameras.value.find(camera => camera.id === machineStructure.topCameraId) ?? null)
-const bottomCameraInfo = computed(() => cameras.value.find(camera => camera.id === machineStructure.bottomCameraId) ?? null)
-const cameraFrameUrl = computed(() => selectedCameraInfo.value ? openPnpApi.frameUrl(selectedCameraInfo.value.id) + '?t=' + frameTick.value : '')
+let frameTimer: number | undefined
+const topCameraInfo = computed(() => cameraDevices.value.find(device => device.id === machineStructure.topCameraId) ?? null)
+const bottomCameraInfo = computed(() => cameraDevices.value.find(device => device.id === machineStructure.bottomCameraId) ?? null)
+// 操作面板不再提供相机选择，直接显示机器配置中选定的相机画面（优先顶部相机）。
+const operationCamera = computed(() => topCameraInfo.value ?? bottomCameraInfo.value)
+const operationCameraFrameUrl = computed(() => operationCamera.value
+  ? openPnpApi.deviceFrameUrl(operationCamera.value.id) + '?t=' + frameTick.value
+  : '')
+const cameraFrameFailed = ref(false)
+watch(() => operationCamera.value?.id, () => { cameraFrameFailed.value = false })
 // 未重构模块直接镜像原版 Swing 页面，业务逻辑仍由原版处理。
 const legacyMirrorUrl = computed(() => apiConnected.value && activeCategoryInfo.value.mode === 'legacy'
   ? openPnpApi.legacyFrameUrl(activeCategoryInfo.value.id) + '?t=' + legacyFrameTick.value
@@ -215,13 +220,11 @@ function handleWindowResize() { clampOperationWidth(operationWidth.value) }
 function assignTopCamera(id: string) {
   machineStructure.topCameraId = id || null
   if (!id) return
-  selectedCamera.value = id
   if (machineStructure.bottomCameraId === id) machineStructure.bottomCameraId = null
 }
 function assignBottomCamera(id: string) {
   machineStructure.bottomCameraId = id || null
   if (!id) return
-  selectedCamera.value = id
   if (machineStructure.topCameraId === id) machineStructure.topCameraId = null
 }
 async function openLegacyModulePage(moduleId: string) {
@@ -289,15 +292,21 @@ function escapeXml(value: string) {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 // 顶部相机挂载在机头（Looking Down），底部相机挂载在机器（Looking Up）；未选择时不生成相机配置。
-function cameraXml(camera: CameraInfo | null, looking: 'Up' | 'Down') {
-  if (!camera) return ''
-  return `<camera class="org.openpnp.machine.reference.camera.ReferenceCamera" id="${escapeXml(camera.id)}" name="${escapeXml(camera.name)}" looking="${looking}" />`
+function cameraXml(device: CameraDevice | null, id: string, looking: 'Up' | 'Down') {
+  if (!device) return ''
+  const cameraClass = device.source === 'openpnp'
+    ? 'org.openpnp.machine.reference.camera.OpenPnpCaptureCamera'
+    : 'org.openpnp.machine.reference.camera.Webcams'
+  const deviceAttribute = device.source === 'openpnp'
+    ? `uniqueId="${escapeXml(device.id)}"`
+    : `deviceId="${escapeXml(device.id)}"`
+  return `<camera class="${cameraClass}" id="${id}" name="${escapeXml(device.name)}" looking="${looking}" ${deviceAttribute} />`
 }
 function buildMachineXml() {
   const p = currentBoardProfile.value
   const secondNozzle = requiredAxes.value.includes('C2')
-  const topCamera = cameraXml(topCameraInfo.value, 'Down')
-  const bottomCamera = cameraXml(bottomCameraInfo.value, 'Up')
+  const topCamera = cameraXml(topCameraInfo.value, 'C1', 'Down')
+  const bottomCamera = cameraXml(bottomCameraInfo.value, 'C2', 'Up')
   return `<!-- OpenPnP machine.xml 配置片段，由新版配置工作台生成 -->
 <openpnp-machine>
   <machine class="org.openpnp.machine.reference.ReferenceMachine">
@@ -462,24 +471,36 @@ async function applyWorkbenchConfig() {
 }
 async function refreshMachineData() {
   try {
-    const [status, list] = await Promise.all([openPnpApi.status(), openPnpApi.cameras()])
-    machineStatus.value = status; cameras.value = list
-    if (!selectedCamera.value && list.length) selectedCamera.value = list[0].id
-    if (selectedCamera.value && !list.some(camera => camera.id === selectedCamera.value)) selectedCamera.value = list[0]?.id ?? ''
-    apiConnected.value = true; apiError.value = ''; frameTick.value = Date.now(); legacyFrameTick.value = Date.now()
+    machineStatus.value = await openPnpApi.status()
+    apiConnected.value = true; apiError.value = ''; legacyFrameTick.value = Date.now()
   } catch (error) { apiConnected.value = false; apiError.value = error instanceof Error ? error.message : '本地服务不可用' }
+}
+// 枚举操作系统中的相机设备，供顶部/底部相机列表框选择。
+async function refreshCameraDevices() {
+  try {
+    const devices = await openPnpApi.cameraDevices()
+    cameraDevices.value = devices
+    if (machineStructure.topCameraId && !devices.some(device => device.id === machineStructure.topCameraId)) machineStructure.topCameraId = null
+    if (machineStructure.bottomCameraId && !devices.some(device => device.id === machineStructure.bottomCameraId)) machineStructure.bottomCameraId = null
+  } catch { /* 设备枚举失败时保持未选择状态 */ }
 }
 watch(operationWidth, width => localStorage.setItem('openpnp.operationPanelWidth', String(width)))
 onMounted(() => {
   clampOperationWidth(operationWidth.value)
   loadWorkbenchConfig()
   void refreshMachineData()
+  void refreshCameraDevices()
   void refreshAxes()
   refreshTimer = window.setInterval(() => void refreshMachineData(), 2500)
+  // 相机画面独立刷新，保证已配置相机时有连续的实时图像。
+  frameTimer = window.setInterval(() => {
+    if (operationCamera.value && apiConnected.value) frameTick.value = Date.now()
+  }, 300)
   window.addEventListener('resize', handleWindowResize)
 })
 onUnmounted(() => {
   if (refreshTimer !== undefined) window.clearInterval(refreshTimer)
+  if (frameTimer !== undefined) window.clearInterval(frameTimer)
   window.removeEventListener('resize', handleWindowResize)
   window.removeEventListener('pointermove', resizeOperationPanel)
 })
@@ -495,13 +516,12 @@ onUnmounted(() => {
       <section class="operation-panel panel">
         <div class="panel-title"><div><span class="title-icon"><Activity :size="18" /></span><h2>操作面板</h2></div><span class="ready-state" :class="{ offline: !apiConnected }">{{ apiConnected ? '设备已连接' : '待连接' }}</span></div>
         <div class="camera-card">
-          <div class="camera-toolbar"><strong><Video :size="16" />实时相机画面</strong><span>{{ selectedCameraInfo?.name ?? '未选择相机' }}</span></div>
+          <div class="camera-toolbar"><strong><Video :size="16" />实时相机画面</strong><span>{{ operationCamera?.name ?? '未配置相机' }}</span></div>
           <div class="camera-view">
-            <img v-if="selectedCameraInfo && apiConnected" :src="cameraFrameUrl" :alt="selectedCameraInfo.name" class="live-camera-image" />
-            <div v-else class="camera-placeholder"><Camera :size="34" /><strong>{{ apiConnected ? '未发现相机设备' : '等待 OpenPnP 设备连接' }}</strong><small>{{ apiError || '连接后显示实时相机图像' }}</small></div>
+            <img v-if="operationCamera && apiConnected && !cameraFrameFailed" :src="operationCameraFrameUrl" :alt="operationCamera.name" class="live-camera-image" @error="cameraFrameFailed = true" @load="cameraFrameFailed = false" />
+            <div v-else class="camera-placeholder"><Camera :size="34" /><strong>{{ operationCamera ? (cameraFrameFailed ? '相机画面不可用' : '等待相机画面') : '尚未选择相机' }}</strong><small>{{ operationCamera ? (cameraFrameFailed ? '设备未能输出画面，请检查相机是否被其他程序占用' : '相机画面加载中') : '请在机器配置的相机分配中先选择相机' }}</small></div>
             <div class="crosshair"></div>
           </div>
-          <div class="camera-select-row"><label>画面来源</label><select v-model="selectedCamera"><option value="">选择相机</option><option v-for="camera in cameras" :key="camera.id" :value="camera.id">{{ camera.name }} · {{ camera.looking || '方向未知' }}</option></select></div>
         </div>
         <div class="control-card">
           <div class="section-heading"><strong>运动控制</strong><span class="muted-label">沿用原有控制核心</span></div>
@@ -601,8 +621,8 @@ onUnmounted(() => {
                   <section class="form-section setting-section nozzle-motor-settings"><div class="form-section-heading"><div><h3>吸嘴电机配置</h3><p>吸嘴电机数量与每个机头的吸嘴数量自动对应。</p></div><span>{{ nozzleMotorIndexes.length }}</span></div><div class="axis-settings-row"><div v-for="index in nozzleMotorIndexes" :key="index" class="motor-card"><h4>吸嘴旋转电机 C{{ index }}</h4><div class="field-grid"><label>步进角<select v-model.number="nozzleMotor(index).angle"><option :value="1.8">1.8°（200 步）</option><option :value="0.9">0.9°（400 步）</option></select></label><label>驱动细分<input v-model.number="nozzleMotor(index).microsteps" type="number" min="1" /></label><label>减速比<input v-model.number="nozzleMotor(index).ratio" type="number" min="0.1" step="0.1" /></label><label>输出齿数<input v-model.number="nozzleMotor(index).teeth" type="number" min="1" /></label></div><span class="motor-result">{{ stepsPerMm(nozzleMotor(index).angle, nozzleMotor(index).microsteps, nozzleMotor(index).ratio, nozzleMotor(index).teeth) }} steps/degree</span></div></div></section>
                   <section :ref="element => setSectionRef(2, element as Element | null)" class="form-section setting-section">
                     <div class="form-section-heading"><div><h3>相机分配</h3><p>加载时自动搜索相机设备；所选相机作为顶部/底部默认相机写入 machine.xml，未选择则不生成相机配置。</p></div><span>03</span></div>
-                    <div class="camera-assignment"><label>顶部相机<select :value="machineStructure.topCameraId ?? ''" @change="assignTopCamera(($event.target as HTMLSelectElement).value)"><option value="">未选择</option><option v-for="camera in cameras" :key="'top'+camera.id" :value="camera.id">{{ camera.name }} · {{ camera.looking || '方向未知' }}</option></select></label><span>{{ topCameraInfo ? '已连接' : '未分配' }}</span></div>
-                    <div class="camera-assignment"><label>底部相机<select :value="machineStructure.bottomCameraId ?? ''" @change="assignBottomCamera(($event.target as HTMLSelectElement).value)"><option value="">未选择</option><option v-for="camera in cameras" :key="'bottom'+camera.id" :value="camera.id">{{ camera.name }} · {{ camera.looking || '方向未知' }}</option></select></label><span>{{ bottomCameraInfo ? '已连接' : '未分配' }}</span></div>
+                    <div class="camera-assignment"><label>顶部相机<select :value="machineStructure.topCameraId ?? ''" @change="assignTopCamera(($event.target as HTMLSelectElement).value)"><option value="">未选择</option><option v-for="device in cameraDevices" :key="'top'+device.id" :value="device.id">{{ device.name }}</option></select></label><span>{{ topCameraInfo ? '已配置' : '未分配' }}</span></div>
+                    <div class="camera-assignment"><label>底部相机<select :value="machineStructure.bottomCameraId ?? ''" @change="assignBottomCamera(($event.target as HTMLSelectElement).value)"><option value="">未选择</option><option v-for="device in cameraDevices" :key="'bottom'+device.id" :value="device.id">{{ device.name }}</option></select></label><span>{{ bottomCameraInfo ? '已配置' : '未分配' }}</span></div>
                   </section>
                   <div class="info-banner"><ShieldCheck :size="17" /><div><b>机器结构是配置基础</b><p>工作区域尺寸放在后续坐标与位置阶段；主板资源按机器结构需求匹配，不反向改变机械结构。</p></div></div>
                   </div>
